@@ -34,7 +34,7 @@ BEST_PARAMS = {
 # Final model: retrained on train + validation for 10 epochs (test acc. 91.24%).
 FINAL_EPOCHS = 10
 
-# Search space used for tuning (24 configurations, ~35 min on Colab).
+# Search space used for tuning (24 configurations, about 30–35 minutes on a CPU).
 PARAM_GRID = {
     "embedding_dim": [32, 64, 128],
     "dense_units": [32, 64],

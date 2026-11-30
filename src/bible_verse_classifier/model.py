@@ -23,7 +23,11 @@ def make_vectorizer(
 
     Index 0 is padding and index 1 is the out-of-vocabulary token. Note that
     Keras' default ``standardize="lower_and_strip_punctuation"`` is used, which
-    matches the original experiments.
+    matches the original experiments. This lowercases all text and strips all
+    punctuation before tokenizing, so it undoes the capitalization of divine
+    terms (e.g. "He", "LORD") preserved by ``r/bible_clean.qmd`` and also
+    strips the in-word apostrophes and hyphens that script keeps ("God's"
+    becomes "gods"). The model therefore never sees capitalization.
     """
     vectorizer = layers.TextVectorization(
         max_tokens=max_tokens,

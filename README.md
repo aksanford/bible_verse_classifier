@@ -15,10 +15,12 @@ This project trains a feed-forward network to classify verses as **King James Ve
 |---|---|
 | Test accuracy (final model) | **91.24 %** |
 | Best validation accuracy (grid search, 8 epochs) | 90.72 % |
-| Worst configuration in the grid | > 89 % |
-| Spread across 4 weight-init seeds | ≈ 3.6 percentage points |
+| Worst configuration in the grid | ≈ 89 % (88.75 % in the notebook rerun) |
+| Spread across weight-init seeds | 3.6 points between the best and worst seeds plotted in the paper; ≈ 2.9 points across all 4 seeds in the notebook rerun |
 | Accuracy on verses with ≥ 8 differing words | ≈ 95–100 % |
 | Accuracy on the 676 verses identical in both versions | ≈ 50 % (chance, as expected) |
+
+*Note on the numbers.* The figures above come from the original run reported in the paper. The committed notebooks are a later rerun, and their numbers differ slightly: 91.14 % test accuracy, 90.66 % best grid validation accuracy, 88.75 % for the worst grid configuration, and best validation accuracies of 0.9027, 0.8992, 0.9053 and 0.8767 across the 4 seeds (a spread of about 2.9 points).
 
 <p align="center">
   <img src="docs/figures/confusion_matrix.png" width="420" alt="Confusion matrix on the test set">
@@ -32,7 +34,7 @@ Accuracy climbs steeply with the number of words that differ between a verse's K
   <img src="docs/figures/accuracy_vs_token_difference.png" width="720" alt="Accuracy vs. symmetric token difference">
 </p>
 
-The most decisive words are version-exclusive pairs of modern and archaic forms: *yahweh*, *has / hath*, *spoke / spake*, *says / saith*, *ye*, *thou*, *thee*, *thy*, *unto*. Verses containing them are classified with ~0.99 confidence and ~100 % accuracy. Words used equally by both versions (*solomon*, *law*, *sons*) give the weakest signal.
+The most decisive words are version-exclusive pairs of modern and archaic forms: *yahweh*, *has / hath*, *spoke / spake*, *says / saith*, *ye*, *thou*, *thee*, *thy*, *unto*. Verses containing them are classified with ~0.99 confidence and ~100 % accuracy. (Here *confidence* = |P(KJV) − P(WEB)|, from 0 for a coin flip to 1 for a certain prediction. The reliability diagram uses the winning-class probability instead, (1 + confidence) / 2.) Words used equally by both versions (*solomon*, *law*, *sons*) give the weakest signal.
 
 A UMAP projection of the learned word embeddings shows KJV-only and WEB-only words forming tight, separate clusters, with shared words spread between them:
 
@@ -56,6 +58,8 @@ Forced to choose KJV or WEB, the model labels most of **Webster's Bible (1833)**
 - Punctuation is removed (except apostrophes and hyphens inside words, e.g. *God's*) so the model can't become a "colon detector" (KJV has 11,444 colons and WEB has 4,849).
 - Stop words are kept, because archaic stop words (*thy*, *thou*) and verse-initial *And* differ between the versions.
 - Text is lower-cased, except for a list of capitalised references to God (*He*, *LORD*, *Redeemer*, …).
+
+> **Note: what actually reaches the model.** The bullets above describe the R cleaning script. The model's `TextVectorization` layer then applies Keras's default standardization (`lower_and_strip_punctuation`), which lowercases everything and strips all punctuation, in-word apostrophes and hyphens included. As a result, the preserved capitalization of divine terms and the in-word apostrophes/hyphens do not reach the model: *LORD* is seen as *lord*, and *God's* as *gods*. Retraining with a case-preserving standardization is a possible next step.
 
 **Splits.** The data is split 80 / 10 / 10 into train, validation and test sets by verse id (`rsample::group_initial_split`), so both renderings of a verse stay in the same split. The split is stratified by book so every split covers Genesis through Revelation.
 
@@ -122,11 +126,12 @@ pip install -e ".[analysis,dev]"
 
 Run the tests with `pytest`.
 
-Training runs comfortably on a CPU: the final 10-epoch fit takes about 2 minutes, and the full grid search about 30 minutes. Exact numbers will vary a little between runs and TensorFlow versions (see the seed analysis above).
+Training runs comfortably on a CPU: the final 10-epoch fit takes about 2 minutes, and the full grid search about 30–35 minutes. Exact numbers will vary a little between runs and TensorFlow versions (see the seed analysis above).
 
 ## Limitations and next steps
 
 - Global average pooling throws away word order. An RNN or transformer could pick up syntax as well as vocabulary.
+- Capitalization preserved during cleaning is lost at vectorization, because the `TextVectorization` layer uses Keras's default standardization (lowercase and strip punctuation). Training with case preserved would test whether the capitalization of divine terms matters.
 - KJV vs. WEB is a deliberately simple binary framing. The softmax output extends directly to more translations.
 - Overall errors are roughly balanced, but the direction of the *high-confidence* errors depends on the random seed. In the paper's run they leaned toward KJV verses predicted as WEB, typically longer KJV verses with no archaic markers. Reruns with other seeds lean the other way.
 
