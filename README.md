@@ -1,6 +1,7 @@
 # Neural Network Classification of Bible Verses
 
 [![tests](https://github.com/aksanford/bible_verse_classifier/actions/workflows/tests.yml/badge.svg)](https://github.com/aksanford/bible_verse_classifier/actions/workflows/tests.yml)
+[![app](https://github.com/aksanford/bible_verse_classifier/actions/workflows/pages.yml/badge.svg)](https://aksanford.github.io/bible_verse_classifier/)
 
 Can a small neural network tell which English translation a Bible verse comes from?
 This project trains a feed-forward network to classify verses as **King James Version (KJV, 1769)** or **World English Bible (WEB, 2020)**, then digs into *what* it learned.
@@ -10,6 +11,8 @@ This project trains a feed-forward network to classify verses as **King James Ve
 > **WEB:** For God so loved the world, that he gave his one and only Son, that whoever believes in him should not perish, but have eternal life.
 
 **Headline result:** **91.24 % test accuracy** on 6,220 held-out verses, with errors split almost evenly between the two classes. The network also places two translations it never saw on the right side of the Early Modern / Modern English divide.
+
+**[Try the live app](https://aksanford.github.io/bible_verse_classifier/)**: pick any verse to see the model's prediction for its KJV and WEB renderings, or paste text from any other translation and get a prediction in your browser, with each word shaded by how much it pushes the model toward KJV or WEB.
 
 ## Results at a glance
 
@@ -95,11 +98,17 @@ The full write-up is in the accompanying paper.
 │   ├── evaluate.py    # predictions, confidence, token-difference & word-impact analyses
 │   └── plots.py       # training curves, confusion matrix, reliability diagram, …
 ├── scripts/
-│   └── train.py       # train final model, report test metrics, save model
+│   ├── train.py              # train final model, report test metrics, save model
+│   └── export_app_assets.py  # export weights + verse predictions for the app
+├── app/               # Shiny app (Shinylive, runs in the browser; published to GitHub Pages)
+│   ├── app.py
+│   ├── predictor.py   # NumPy re-implementation of the trained network
+│   ├── model/         # vocabulary and weights exported from the Keras model
+│   └── data/          # KJV/WEB verse text with the model's predictions
 ├── notebooks/
 │   ├── 01_train_and_tune.ipynb      # tuning, seed/split stability, final evaluation
 │   └── 02_model_diagnostics.ipynb   # what the model learned, calibration, unseen versions
-├── tests/             # unit tests for data loading and splitting
+├── tests/             # unit tests for data loading, splitting and the app's predictor
 ├── docs/figures/      # figures used in this README
 └── data/              # raw/ and processed/ (not tracked, see below)
 ```
@@ -125,6 +134,12 @@ pip install -e ".[analysis,dev]"
    python scripts/train.py          # prints test accuracy and saves models/bible_version_classifier.keras
    ```
 4. **Explore.** Open the notebooks in `notebooks/`.
+5. **Rebuild the app (optional).** The app ships with a trained model, so this is only needed after retraining.
+   ```bash
+   python scripts/export_app_assets.py   # needs models/ from step 3 and t_kjv.csv / t_web.csv in data/raw/
+   shiny run app/app.py                  # preview locally (pip install shiny)
+   ```
+   The `app` workflow exports the app with [Shinylive](https://shiny.posit.co/py/docs/shinylive.html) and publishes it to GitHub Pages on every push to `main` that touches `app/`. The app has no TensorFlow dependency: the network is small enough to evaluate in NumPy, and the export script checks that the NumPy version matches Keras on every verse.
 
 Run the tests with `pytest`.
 
@@ -139,4 +154,4 @@ Training runs comfortably on a CPU: the final 10-epoch fit takes about 2 minutes
 
 ## License
 
-Code is released under the [MIT License](LICENSE). The data is not redistributed here; download it from Kaggle. The WEB, BBE and Webster's texts are in the public domain, as is the KJV outside the UK (where it is under Crown copyright).
+Code is released under the [MIT License](LICENSE). The training data is not redistributed here; download it from Kaggle. The app does bundle the KJV and WEB verse text (`app/data/verses.csv.gz`) so it can display verses. The WEB, BBE and Webster's texts are in the public domain, as is the KJV outside the UK (where it is under Crown copyright).
