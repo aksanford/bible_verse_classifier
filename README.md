@@ -1,5 +1,7 @@
 # Neural Network Classification of Bible Verses
 
+[![tests](https://github.com/aksanford/bible_verse_classifier/actions/workflows/tests.yml/badge.svg)](https://github.com/aksanford/bible_verse_classifier/actions/workflows/tests.yml)
+
 Can a small neural network tell which English translation a Bible verse comes from?
 This project trains a feed-forward network to classify verses as **King James Version (KJV, 1769)** or **World English Bible (WEB, 2020)**, then digs into *what* it learned.
 
