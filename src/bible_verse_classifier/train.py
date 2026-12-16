@@ -62,8 +62,14 @@ def train_model(
     val_on: str | None = "val",
     epochs: int | None = None,
     verbose: int = 0,
+    callbacks: list[keras.callbacks.Callback] | None = None,
+    model: keras.Model | None = None,
 ) -> tuple[keras.Model, keras.callbacks.History]:
     """Build and fit one model.
+
+    ``callbacks`` are passed to ``model.fit`` (e.g. early stopping on the
+    ``val_on`` split). ``model`` replaces the default architecture from
+    :func:`build_model`; it must be compiled.
 
     ``train_on=("train", "val")`` with ``val_on=None`` reproduces the final
     model, which was refit on training + validation data before testing.
@@ -79,7 +85,8 @@ def train_model(
     X, y = tf.gather(X, order), y[order]
     val = (ds.encoded[val_on].X, ds.encoded[val_on].y) if val_on else None
 
-    model = build_model(ds.num_classes, params)
+    if model is None:
+        model = build_model(ds.num_classes, params)
     history = model.fit(
         X,
         y,
@@ -87,6 +94,7 @@ def train_model(
         epochs=epochs or params["epochs"],
         batch_size=params["batch_size"],
         verbose=verbose,
+        callbacks=callbacks,
     )
     return model, history
 
