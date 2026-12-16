@@ -9,9 +9,13 @@ This project trains a feed-forward network to classify verses as **King James Ve
 >
 > **WEB:** For God so loved the world, that he gave his one and only Son, that whoever believes in him should not perish, but have eternal life.
 
-**Headline result:** **91.24 % test accuracy** on 6,220 held-out verses, with errors split almost evenly between the two classes. The network also places two translations it never saw on the right side of the Early Modern / Modern English divide.
+**Headline result (paper):** **91.24 % test accuracy** on 6,220 held-out verses, with errors split almost evenly between the two classes. The network also places two translations it never saw on the right side of the Early Modern / Modern English divide.
+
+**Current work (December 2026):** the cleaning and split have been revised, and models are now compared by 5-fold cross-validation on train + validation, with the new test set sealed until a final model is chosen. On the revised data the original network averages **90.44 %** cross-validated accuracy (90.80 % with early stopping), and an untuned linear model (NB-SVM on word n-grams) already reaches **93.63 %**. See [Cross-validation experiment](#cross-validation-experiment-december-2026).
 
 ## Results at a glance
+
+These are the paper's numbers, on the original cleaning and split.
 
 | | |
 |---|---|
@@ -22,21 +26,21 @@ This project trains a feed-forward network to classify verses as **King James Ve
 | Accuracy on verses with ≥ 8 differing words | ≈ 95–100 % |
 | Accuracy on the 676 verses identical in both versions | ≈ 50 % (chance, as expected) |
 
-*Note on the numbers.* The figures above come from the original run reported in the paper, which used the original cleaning script and split. The cleaning has since been revised (see [Revised cleaning](#revised-cleaning-december-2026)); the notebooks and figures have not yet been rerun on the revised data. The committed notebooks are a later rerun, and their numbers differ slightly: 91.14 % test accuracy, 90.66 % best grid validation accuracy, 88.75 % for the worst grid configuration, and best validation accuracies of 0.9027, 0.8992, 0.9053 and 0.8767 across the 4 seeds (a spread of about 2.9 points).
+*Note on the numbers.* The table comes from the original run reported in the paper, which used the original cleaning script and split. The cleaning has since been revised (see [Revised cleaning](#revised-cleaning-december-2026)), which drops the identical verses and changes the split, so these numbers are not directly comparable with the new ones. The notebooks and the figures below have been rerun on the revised data. Because the new test set is sealed, they report the **validation** split instead (the original model, trained on the training split only). In the rerun every configuration of the grid search reached a best validation accuracy between 91.42 % and 91.75 %, and the four weight-init seeds ranged from 91.11 % to 91.73 %, so the revised data makes the network much less sensitive to its settings. Trained for exactly 8 epochs, the seed-62095 model ended at only 87.77 % because its last epoch tipped toward WEB (KJV recall 76 %). With early stopping it stopped at epoch 11 at **91.60 %** validation accuracy (KJV recall 90 %, WEB recall 93 %), and that model is the one behind the figures below.
 
 <p align="center">
-  <img src="docs/figures/confusion_matrix.png" width="420" alt="Confusion matrix on the test set">
+  <img src="docs/figures/confusion_matrix.png" width="420" alt="Confusion matrix on the validation set">
 </p>
 
 ### What the network relies on
 
-Accuracy climbs steeply with the number of words that differ between a verse's KJV and WEB renderings. The median verse differs by 8 words, which is right where accuracy levels off near 100 %.
+Accuracy climbs steeply with the number of words that differ between a verse's KJV and WEB renderings. On the revised validation split the median verse differs by 8 words, where accuracy is about 94 %; from 10 differing words on it stays between 96 and 99 %. Verses that differ by only 0 or 1 words (after lowercasing and removing punctuation) are classified correctly only about 68 % of the time.
 
 <p align="center">
   <img src="docs/figures/accuracy_vs_token_difference.png" width="720" alt="Accuracy vs. symmetric token difference">
 </p>
 
-The most decisive words are version-exclusive pairs of modern and archaic forms: *yahweh*, *has / hath*, *spoke / spake*, *says / saith*, *ye*, *thou*, *thee*, *thy*, *unto*. Verses containing them are classified with ~0.99 confidence and ~100 % accuracy. (Here *confidence* = |P(KJV) − P(WEB)|, from 0 for a coin flip to 1 for a certain prediction. The reliability diagram uses the winning-class probability instead, (1 + confidence) / 2.) Words used equally by both versions (*solomon*, *law*, *sons*) give the weakest signal.
+The most decisive words are version-exclusive pairs of modern and archaic forms: *yahweh*, *has / hath / hast*, *says / saith*, *shalt*, *ye*, *thou*, *thee*, *thy*, *brethren*, and the contractions *dont*, *didnt* and *its* that only WEB uses. In the rerun every validation verse containing one of them was classified correctly, with confidence above 0.998. (Here *confidence* = |P(KJV) − P(WEB)|, from 0 for a coin flip to 1 for a certain prediction. The reliability diagram uses the winning-class probability instead, (1 + confidence) / 2.) Words used equally by both versions (*christ*, *hundred*, *solomon*, *priests*) give the weakest signal.
 
 A UMAP projection of the learned word embeddings shows KJV-only and WEB-only words forming tight, separate clusters, with shared words spread between them:
 
@@ -46,7 +50,7 @@ A UMAP projection of the learned word embeddings shows KJV-only and WEB-only wor
 
 ### Generalising to translations it never saw
 
-Forced to choose KJV or WEB, the model labels most of **Webster's Bible (1833)**, a light modernisation of the KJV, as *KJV*, and most of the **Bible in Basic English (1941)** as *WEB*. That suggests it learned a general Early Modern vs. Modern English axis and not just a list of keywords.
+Forced to choose KJV or WEB, the model labels most of **Webster's Bible (1833)**, a light modernisation of the KJV, as *KJV* (78 %), and most of the **Bible in Basic English (1941)** as *WEB* (80 %). That suggests it learned a general Early Modern vs. Modern English axis and not just a list of keywords.
 
 <p align="center">
   <img src="docs/figures/unseen_versions.png" width="560" alt="Predictions on WBT and BBE">
@@ -86,6 +90,50 @@ So the revised pipeline lowercases everything. The `keep_case` option stays in t
 
 Per-run results: [`docs/results/case_experiment_revised_cleaning.csv`](docs/results/case_experiment_revised_cleaning.csv) (this table) and [`docs/results/case_experiment.csv`](docs/results/case_experiment.csv) (the earlier run, before the shuffling fix).
 
+### Cross-validation experiment (December 2026)
+
+A single validation split of about 6,100 rows gives an accuracy with a standard error of about 0.4 points, and the network moves by a point or more between seeds, so most differences between the paper's 24 grid configurations were within noise. Model comparison now uses **5-fold cross-validation on train + validation**, with the test set frozen (its ids and their SHA-256 are in [`docs/results/cv/`](docs/results/cv/)) and scored once, by the final chosen model. The full plan, from baselines through pretrained embeddings, CNN/GRU variants, fine-tuned transformers (including [MacBERTh](https://huggingface.co/emanjavacas/MacBERTh), pretrained on English from 1450 to 1950) and a final ensemble, is in [`docs/experiment_plan.md`](docs/experiment_plan.md).
+
+- **Folds** are drawn in R, with the same rules as the split: whole text groups go to one fold, and folds are stratified by book. R writes them to `data/processed/folds.csv`.
+- **Early stopping** is used for every network after the B0 reference: each training fold holds out a grouped 10 % to decide when to stop (patience 2, best weights restored), so the scoring fold is never used for that.
+- **Out-of-fold predictions** are saved for every run, so ensembles, calibration and error analysis need no retraining.
+
+**Phase 0: baselines.** Mean accuracy over the 5 folds (and 2 seeds for the network). *Rule-undecided* is the accuracy on the 78 % of verses with no archaic marker (*thee*, *thou*, *ye*, *hath*, *-eth*, …), where the rule below can only guess.
+
+| Run | Model | CV accuracy (SD) | Rule-undecided verses |
+|---|---|---|---|
+| L3 | NB-SVM on word 1–3 grams | **93.63 %** (0.47) | 92.11 % |
+| L1 | TF-IDF word 1–2 grams + logistic regression | 92.57 % (0.24) | 91.01 % |
+| L2 | TF-IDF character 2–5 grams + linear SVM | 91.02 % (0.17) | 88.81 % |
+| B0 | Original network, fixed 8 epochs | 90.44 % (1.17) | 88.10 % |
+| R3 | Archaic-marker rule, plus "yahweh" → WEB | 70.96 % (0.23) | 63.35 % |
+| R1 | Archaic-marker rule: any marker → KJV | 70.92 % (0.25) | 63.35 % |
+| R2 | Verse length only | 51.49 % (0.28) | 52.00 % |
+
+- **Untuned linear models beat the original network** by 1 to 3 points, and vary far less across folds. The later phases test whether a tuned or pretrained network can close that gap.
+- **The archaic-marker rule is precise but decides little:** it fires on 43 % of KJV verses and under 1 % of WEB verses, so it gets about 71 % overall. Verse length carries no signal.
+- In an earlier B0 run on preliminary folds, 7 of 10 runs reached their best validation accuracy before the fixed 8th epoch, which is why every later network uses early stopping.
+
+**Phase 1: inputs.** The original network with early stopping (B0ES), and four changes to what it reads. Five folds × 2 seeds each; *wins* counts the 10 paired runs (same fold and seed) in which a variant beat B0ES.
+
+| Run | Input | CV accuracy (SD) | Median | Wins vs B0ES | Rule-undecided |
+|---|---|---|---|---|---|
+| I2bigram | Words + word bigrams (30k tokens) | 91.39 % (2.43) | **92.35 %** | 8 / 10 | 89.66 % |
+| I1full | Whole training vocabulary (no 10k cap) | 90.98 % (0.60) | 91.21 % | 8 / 10 | 88.80 % |
+| B0ES | Original input, early stopping | 90.80 % (0.42) | 90.61 % | | 88.64 % |
+| I1min2 | Whole vocabulary minus words seen once | 90.45 % (1.46) | 90.99 % | 5 / 10 | 88.26 % |
+| I3char | Words + character trigrams | 88.09 % (2.19) | 88.84 % | 0 / 10 | 85.44 % |
+
+- **Early stopping alone** lifts the original network from 90.44 % to 90.80 % and cuts its spread across runs from 1.17 to 0.42 points.
+- **Word bigrams help most when they work:** 92.1 to 92.8 % on folds 1 to 4, about 1.3 points above B0ES. But both fold-5 runs fell to 85.1 % and 89.2 % after stopping at epochs 2 and 6, so the mean gain is only 0.6 points and not yet a clear win. They go forward to the next phases with a stability fix (more patience or a lower learning rate) to test.
+- **Keeping the whole vocabulary** gains about 0.2 points; dropping words seen once does not help.
+- **Character trigrams hurt** in every run (−2.7 points on average), probably because the average pooling now averages over about five times as many tokens, most of them shared by both versions, which dilutes the decisive words.
+- Every network is still 2 to 3 points behind the NB-SVM baseline.
+
+Per-fold results: [`docs/results/cv/phase1_results.csv`](docs/results/cv/phase1_results.csv).
+
+Per-fold results: [`docs/results/cv/phase0_results.csv`](docs/results/cv/phase0_results.csv). Reproduce with `python scripts/cv_experiment.py` (add `--runs B0ES I1full I1min2 I2bigram I3char` for phase 1). The phases that need large downloads or a GPU (pretrained word vectors, transformer fine-tuning) run on Google Colab with [`notebooks/colab/`](notebooks/colab/); they save to Google Drive after every fold and resume after a dropped session.
+
 ## Approach
 
 **Data.** The [Bible Corpus](https://www.kaggle.com/datasets/oswinrh/bible) on Kaggle provides KJV and WEB, 31,102 aligned verses each (62,204 examples).
@@ -98,7 +146,7 @@ Per-run results: [`docs/results/case_experiment_revised_cleaning.csv`](docs/resu
 
 > **Note on the original runs.** In the paper's version of the script, R kept a list of capitalized divine terms and in-word apostrophes and hyphens, but the model's `TextVectorization` layer then lowercased everything and stripped all punctuation (Keras's default `lower_and_strip_punctuation`). So capitalization never reached the headline model. The revised script lowercases and removes punctuation itself, so what R writes is what the model sees.
 
-**Splits.** The data is split 80 / 10 / 10 into train, validation and test sets with `rsample::group_initial_split`. Both renderings of a verse, and any verses that repeat the same text, stay in the same split. The split is stratified by book so every split covers Genesis through Revelation. (The paper's original split was meant to be stratified too, but `rsample` silently fell back to a random split; see [Revised cleaning](#revised-cleaning-december-2026).)
+**Splits.** The data is split 80 / 10 / 10 into train, validation and test sets with `rsample::group_initial_split`. Train + validation are also divided into 5 cross-validation folds with `rsample::group_vfold_cv`, under the same grouping and stratification. Both renderings of a verse, and any verses that repeat the same text, stay in the same split. The split is stratified by book so every split covers Genesis through Revelation. (The paper's original split was meant to be stratified too, but `rsample` silently fell back to a random split; see [Revised cleaning](#revised-cleaning-december-2026).)
 
 **Unseen versions.** Webster's Bible and the Bible in Basic English number some verses differently. The R script uses Webster's `\chapter:verse\` markers to realign both onto KJV verse ids before they are cleaned the same way.
 
@@ -113,7 +161,7 @@ TextVectorization (10k vocab, 100 tokens)
   → Dense (2, softmax)
 ```
 
-The model is trained with Adam (learning rate 1e-3), sparse categorical cross-entropy and a batch size of 32. A 24-configuration grid search covered embedding size, dense units, dropout and learning rate. The final model was refit on train + validation for 10 epochs and evaluated once on the test set.
+The model is trained with Adam (learning rate 1e-3), sparse categorical cross-entropy and a batch size of 32. A 24-configuration grid search covered embedding size, dense units, dropout and learning rate. In the paper, the final model was refit on train + validation for 10 epochs and evaluated once on the test set.
 
 The full write-up is in the accompanying paper.
 
@@ -128,16 +176,24 @@ The full write-up is in the accompanying paper.
 │   ├── model.py       # TextVectorization + Keras model builder
 │   ├── train.py       # single run, grid search, seed & split sweeps, final fit
 │   ├── evaluate.py    # predictions, confidence, token-difference & word-impact analyses
-│   └── plots.py       # training curves, confusion matrix, reliability diagram, …
+│   ├── plots.py       # training curves, confusion matrix, reliability diagram, …
+│   ├── cv.py          # cross-validation folds, early-stopping hold-out, out-of-fold predictions
+│   ├── baselines.py   # linear (TF-IDF, NB-SVM) and shortcut-rule baselines
+│   ├── pretrained.py  # pretrained word vectors (GloVe, fastText, Bible word2vec)
+│   ├── embedding_cv.py # phase 2 runner: learned vs pretrained embeddings
+│   └── hf.py          # phase 4: fine-tuning transformers on one fold, resumable
 ├── scripts/
 │   ├── train.py           # train final model, report test metrics, save model
-│   └── case_experiment.py # capitalization / punctuation experiment (10 seeds)
+│   ├── case_experiment.py # capitalization / punctuation experiment (10 seeds)
+│   └── cv_experiment.py   # cross-validation runs (B0 and phase 0 baselines)
 ├── notebooks/
-│   ├── 01_train_and_tune.ipynb      # tuning, seed/split stability, final evaluation
-│   └── 02_model_diagnostics.ipynb   # what the model learned, calibration, unseen versions
-├── tests/             # unit tests for data loading and splitting
+│   ├── 01_train_and_tune.ipynb      # tuning, seed/split stability, validation results, CV baselines
+│   ├── 02_model_diagnostics.ipynb   # what the model learned, calibration, unseen versions
+│   └── colab/                       # Colab notebooks for the embedding and transformer phases
+├── tests/             # unit tests for data loading, folds and baselines
+├── docs/experiment_plan.md  # cross-validation experiment plan
 ├── docs/figures/      # figures used in this README
-├── docs/results/      # per-run results of the capitalization experiments
+├── docs/results/      # per-run results (capitalization experiments, cv/ for cross-validation)
 └── data/              # raw/ and processed/ (not tracked, see below)
 ```
 
@@ -151,17 +207,18 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[analysis,dev]"
 ```
 
-1. **Get the data.** Download `t_kjv.csv`, `t_web.csv`, `t_bbe.csv` and `t_wbt.csv` from the [Kaggle dataset](https://www.kaggle.com/datasets/oswinrh/bible) into `data/raw/`.
+1. **Get the data.** Download `t_kjv.csv`, `t_web.csv`, `t_bbe.csv`, `t_wbt.csv`, `t_asv.csv` and `t_ylt.csv` from the [Kaggle dataset](https://www.kaggle.com/datasets/oswinrh/bible) into `data/raw/`.
 2. **Clean and split (R).** You need R with the `tidyverse` (dplyr ≥ 1.1), `rsample` and `here` packages, plus Quarto.
    ```bash
    quarto render r/bible_clean.qmd
    ```
-   This writes `d_bibles.csv`, `d_trn.csv`, `d_val.csv`, `d_test.csv`, `bbe_cln.csv` and `wbt_cln.csv` to `data/processed/`. The split uses a fixed seed (7392). The revised cleaning changes the split, so to reproduce the paper's exact data use the script at commit `c2f7af8`.
+   This writes `d_bibles.csv`, `d_trn.csv`, `d_val.csv`, `d_test.csv`, `folds.csv`, `bbe_cln.csv` and `wbt_cln.csv` to `data/processed/`, plus `asv_cln.csv` and `ylt_cln.csv` (extra unlabelled text for training word vectors). The split uses a fixed seed (7392) and the folds another (2412). The revised cleaning changes the split, so to reproduce the paper's exact data use the script at commit `c2f7af8`.
    To also write the case-preserving variant to `data/processed_case/`, run `quarto render r/bible_clean.qmd -P keep_case:true`.
-3. **Train and evaluate (Python).**
+3. **Compare models by cross-validation (Python).**
    ```bash
-   python scripts/train.py          # prints test accuracy and saves models/bible_version_classifier.keras
+   python scripts/cv_experiment.py  # B0 and the phase 0 baselines; results in outputs/cv/
    ```
+   `scripts/train.py` refits the original model on train + validation and scores the test set. The test set is sealed during the cross-validation experiment, so hold off on it until a final model is chosen.
 4. **Explore.** Open the notebooks in `notebooks/`.
 
 Run the tests with `pytest`.
@@ -172,9 +229,9 @@ Training runs comfortably on a CPU: the final 10-epoch fit takes about 2 minutes
 
 - Global average pooling throws away word order. An RNN or transformer could pick up syntax as well as vocabulary.
 - Capitalization of divine terms did not improve accuracy once sentence-initial capitals were removed (see [above](#does-capitalization-help)). The `keep_case` option is there if a case-sensitive model (for example a transformer) is tried later.
-- The notebooks, figures and headline numbers predate the revised cleaning and the shuffling fix, and should be rerun on the new data.
+- The paper's headline numbers predate the revised cleaning and the shuffling fix. The notebooks and figures have been rerun on the revised data (validation split), and the new test-set result will come from the cross-validation experiment's final model.
 - KJV vs. WEB is a deliberately simple binary framing. The softmax output extends directly to more translations.
-- Overall errors are roughly balanced, but the direction of the *high-confidence* errors depends on the random seed. In the paper's run they leaned toward KJV verses predicted as WEB, typically longer KJV verses with no archaic markers. Reruns with other seeds lean the other way.
+- Overall errors are roughly balanced, but the direction of the *high-confidence* errors depends on the random seed. In the paper's run they leaned toward KJV verses predicted as WEB, typically longer KJV verses with no archaic markers. Reruns with other seeds lean the other way. In the December rerun on the revised data (validation split) they leaned toward KJV again, 61 KJV verses predicted as WEB against 23 the other way.
 
 ## License
 
