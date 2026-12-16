@@ -86,7 +86,12 @@ def train_model(
     val = (ds.encoded[val_on].X, ds.encoded[val_on].y) if val_on else None
 
     if model is None:
-        model = build_model(ds.num_classes, params)
+        model = build_model(
+            ds.num_classes,
+            params,
+            max_tokens=ds.vectorizer.vocabulary_size(),
+            seq_length=ds.vectorizer.get_config()["output_sequence_length"],
+        )
     history = model.fit(
         X,
         y,

@@ -73,14 +73,16 @@ def early_stopping_split(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Hold out about ``frac`` of a training fold for early stopping.
 
-    The hold-out is grouped by ``grp`` and stratified by book, like the folds,
-    so it never shares text with the rows the model is fit on. The fold's own
+    The hold-out is grouped by ``grp`` (or by verse ``id`` if there is no
+    ``grp`` column) and stratified by book, like the folds, so it never shares
+    text with the rows the model is fit on. The fold's own
     validation part is left untouched for scoring.
     """
-    ids = train_part.drop_duplicates("id")[["id", "book", "grp"]]
+    ids = train_part.drop_duplicates("id")
+    groups = ids["grp"] if "grp" in ids else ids["id"]
     n_splits = max(2, round(1 / frac))
     sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
-    _, held = next(sgkf.split(ids, ids["book"], ids["grp"]))
+    _, held = next(sgkf.split(ids, ids["book"], groups))
     held_ids = set(ids.iloc[held]["id"])
     is_held = train_part["id"].isin(held_ids)
     return train_part[~is_held].reset_index(drop=True), train_part[is_held].reset_index(drop=True)
@@ -127,9 +129,9 @@ def summarise(results: pd.DataFrame, metric: str = "val_acc") -> pd.DataFrame:
 # --------------------------------------------------------------------------- #
 # Keras networks
 # --------------------------------------------------------------------------- #
-def run_keras_fold(
+def fit_keras(
     train_part: pd.DataFrame,
-    val_part: pd.DataFrame,
+    eval_frames: Mapping[str, pd.DataFrame],
     params: Mapping = config.BEST_PARAMS,
     seed: int = config.BEST_SEED,
     early_stopping: bool = True,
@@ -137,24 +139,33 @@ def run_keras_fold(
     patience: int = 2,
     build=None,
     vectorizer_kwargs: Mapping | None = None,
-) -> tuple[np.ndarray, dict]:
-    """Fit one network on one fold; return validation P(KJV) and run info.
+    text_transform=None,
+):
+    """Fit one network on ``train_part``; return ``(model, ds, info)``.
 
-    With ``early_stopping`` (the default after B0), a grouped 10% of the
-    training part is held out, training runs up to ``max_epochs`` and stops
-    when hold-out loss has not improved for ``patience`` epochs, restoring the
-    best weights. Without it, the network trains for ``params["epochs"]`` (B0).
+    ``eval_frames`` (for example ``{"val": ...}``) are encoded with the same
+    vectorizer but never used for training or stopping. With
+    ``early_stopping`` (the default after B0), a grouped 10% of ``train_part``
+    is held out, training runs up to ``max_epochs`` and stops when hold-out
+    loss has not improved for ``patience`` epochs, restoring the best weights.
+    Without it, the network trains for ``params["epochs"]`` (as in B0).
     ``build(ds)`` may return a compiled custom model instead of the default.
+    ``text_transform(text)`` rewrites every verse before vectorizing (phase 1
+    uses it to add character trigrams).
     """
     from tensorflow import keras
 
     from .train import prepare_dataset, set_seed, train_model
 
+    if text_transform is not None:
+        train_part = train_part.assign(text=train_part["text"].map(text_transform))
+        eval_frames = {k: v.assign(text=v["text"].map(text_transform)) for k, v in eval_frames.items()}
+
     if early_stopping:
         fit_part, es_part = early_stopping_split(train_part, seed=seed)
-        splits = {"train": fit_part, "es": es_part, "val": val_part}
+        splits = {"train": fit_part, "es": es_part, **eval_frames}
     else:
-        splits = {"train": train_part, "val": val_part}
+        splits = {"train": train_part, **eval_frames}
     ds = prepare_dataset(splits, **(vectorizer_kwargs or {}))
 
     set_seed(seed)
@@ -166,9 +177,29 @@ def run_keras_fold(
     else:
         model, hist = train_model(ds, params, seed=seed, val_on=None, model=model)
         stopped = None  # fixed number of epochs: no stopping point
-
-    prob = model.predict(ds.encoded["val"].X, verbose=0)
-    p_kjv = prob[:, ds.class_names.index("KJV")]
     info = {"epochs_run": len(hist.history["loss"]), "best_epoch": "" if stopped is None else stopped,
             "n_fit": len(splits["train"])}
-    return p_kjv, info
+    return model, ds, info
+
+
+def add_char_trigrams(text: str) -> str:
+    """Append each word's character trigrams (with ``<``/``>`` word boundaries) as ``#``-prefixed tokens.
+
+    ``"unto"`` becomes ``"unto #<un #unt #nto #to>"``, a fastText-style bag of
+    subword features that lets the network score words it never saw in
+    training. Use with ``standardize=None`` so the markers are kept.
+    """
+    words = text.split()
+    grams = [f"#{w[i:i + 3]}" for word in words for w in [f"<{word}>"] for i in range(len(w) - 2)]
+    return " ".join(words + grams)
+
+
+def run_keras_fold(
+    train_part: pd.DataFrame,
+    val_part: pd.DataFrame,
+    **kwargs,
+) -> tuple[np.ndarray, dict]:
+    """Fit one network on one fold (see :func:`fit_keras`); return validation P(KJV) and run info."""
+    model, ds, info = fit_keras(train_part, {"val": val_part}, **kwargs)
+    prob = model.predict(ds.encoded["val"].X, verbose=0)
+    return prob[:, ds.class_names.index("KJV")], info

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from typing import Mapping, Sequence
 
@@ -16,8 +17,11 @@ from . import config
 
 def make_vectorizer(
     train_texts: Sequence[str],
-    max_tokens: int = config.MAX_TOKENS,
+    max_tokens: int | None = config.MAX_TOKENS,
     seq_length: int = config.SEQ_LENGTH,
+    ngrams: int | None = None,
+    min_count: int | None = None,
+    standardize: str | None = "lower_and_strip_punctuation",
 ) -> layers.TextVectorization:
     """Word-level ``TextVectorization`` layer adapted on the training text.
 
@@ -29,13 +33,27 @@ def make_vectorizer(
     with the ``keep_case`` variant of the data, are in
     ``scripts/case_experiment.py`` (see the README section "Does
     capitalization help?").
+
+    Options used in the cross-validation experiment (phase 1): ``max_tokens=None``
+    keeps the whole vocabulary; ``min_count`` keeps only words seen at least
+    that often in training (applied after ``max_tokens``); ``ngrams=2`` adds
+    word bigrams as extra tokens after the words.
     """
     vectorizer = layers.TextVectorization(
         max_tokens=max_tokens,
         output_mode="int",
         output_sequence_length=seq_length,
+        ngrams=ngrams,
+        standardize=standardize,
     )
-    vectorizer.adapt(np.asarray(train_texts, dtype=str))
+    texts = np.asarray(train_texts, dtype=str)
+    vectorizer.adapt(texts)
+    if min_count:
+        counts = Counter(w for t in texts for w in t.split())
+        keep = [w for w in vectorizer.get_vocabulary()[2:] if counts.get(w, min_count) >= min_count]
+        vectorizer = layers.TextVectorization(
+            vocabulary=keep, output_mode="int", output_sequence_length=seq_length, ngrams=ngrams, standardize=standardize
+        )
     return vectorizer
 
 
@@ -58,6 +76,7 @@ def build_model(
     num_classes: int = 2,
     params: Mapping = config.BEST_PARAMS,
     max_tokens: int = config.MAX_TOKENS,
+    seq_length: int = config.SEQ_LENGTH,
 ) -> keras.Model:
     """Embedding -> GlobalAveragePooling -> Dense(ReLU) -> Dropout -> Softmax.
 
@@ -66,7 +85,7 @@ def build_model(
     """
     model = keras.Sequential(
         [
-            keras.Input(shape=(config.SEQ_LENGTH,), dtype="int64"),
+            keras.Input(shape=(seq_length,), dtype="int64"),
             layers.Embedding(input_dim=max_tokens, output_dim=params["embedding_dim"], name="embedding"),
             layers.GlobalAveragePooling1D(name="pool"),
             layers.Dense(params["dense_units"], activation="relu", name="dense"),

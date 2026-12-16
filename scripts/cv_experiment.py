@@ -8,9 +8,15 @@ an interrupted run picks up where it stopped.
 
 Runs (see docs/experiment_plan.md for the full plan):
     B0       original network and settings, fixed 8 epochs (seeded)
-    B0ES     original network with early stopping (seeded)
+    B0ES     original network with early stopping (seeded; phase 1 reference)
     L1-L3    linear baselines (deterministic)
     R1-R3    shortcut baselines (deterministic)
+    I1full   phase 1: whole training vocabulary instead of the 10k cap
+    I1min2   phase 1: whole vocabulary minus words seen once in training
+    I2bigram phase 1: word bigrams added as tokens (fastText style)
+    I3char   phase 1: character trigrams of every word added as tokens
+
+Every network after B0 uses early stopping on a grouped 10% of each training fold.
 
 Usage:
     python scripts/cv_experiment.py --runs B0 L1 L2 L3 R1 R2 R3
@@ -28,11 +34,18 @@ import pandas as pd
 
 from bible_verse_classifier import config
 from bible_verse_classifier.baselines import BASELINES, has_archaic_marker
-from bible_verse_classifier.cv import freeze_test_ids, iter_folds, load_cv_data, oof_frame, summarise
+from bible_verse_classifier.cv import add_char_trigrams, freeze_test_ids, iter_folds, load_cv_data, oof_frame, summarise
 
 NETWORK_RUNS = {
     "B0": {"early_stopping": False},
     "B0ES": {"early_stopping": True},
+    "I1full": {"vectorizer_kwargs": {"max_tokens": None}},
+    "I1min2": {"vectorizer_kwargs": {"max_tokens": None, "min_count": 2}},
+    "I2bigram": {"vectorizer_kwargs": {"ngrams": 2, "max_tokens": 30_000, "seq_length": 200}},
+    "I3char": {
+        "text_transform": add_char_trigrams,
+        "vectorizer_kwargs": {"standardize": None, "max_tokens": 30_000, "seq_length": 512},
+    },
 }
 FIELDS = ["run", "fold", "seed", "val_acc", "undecided_acc", "n_val", "epochs_run", "best_epoch", "seconds"]
 
