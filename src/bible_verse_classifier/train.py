@@ -72,6 +72,11 @@ def train_model(
         set_seed(seed)
     X = tf.concat([ds.encoded[s].X for s in train_on], axis=0)
     y = np.concatenate([ds.encoded[s].y for s in train_on])
+    # Keras' per-epoch shuffle uses a fixed seed that ignores ``seed`` (and the
+    # R output is sorted by version), so shuffle once here to make the seed
+    # control the order the examples are seen in, not just the initial weights.
+    order = np.random.default_rng(seed).permutation(len(y))
+    X, y = tf.gather(X, order), y[order]
     val = (ds.encoded[val_on].X, ds.encoded[val_on].y) if val_on else None
 
     model = build_model(ds.num_classes, params)

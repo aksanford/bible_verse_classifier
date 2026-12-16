@@ -1,6 +1,7 @@
 # Data and trained models (download / regenerate locally)
 data/raw/*
 data/processed/*
+data/processed_case/*
 !data/**/.gitkeep
 models/
 

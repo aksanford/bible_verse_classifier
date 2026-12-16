@@ -21,13 +21,14 @@ def make_vectorizer(
 ) -> layers.TextVectorization:
     """Word-level ``TextVectorization`` layer adapted on the training text.
 
-    Index 0 is padding and index 1 is the out-of-vocabulary token. Note that
-    Keras' default ``standardize="lower_and_strip_punctuation"`` is used, which
-    matches the original experiments. This lowercases all text and strips all
-    punctuation before tokenizing, so it undoes the capitalization of divine
-    terms (e.g. "He", "LORD") preserved by ``r/bible_clean.qmd`` and also
-    strips the in-word apostrophes and hyphens that script keeps ("God's"
-    becomes "gods"). The model therefore never sees capitalization.
+    Index 0 is padding and index 1 is the out-of-vocabulary token. Keras'
+    default ``standardize="lower_and_strip_punctuation"`` is used. The R
+    cleaning step already lowercases the text and removes all punctuation, so
+    this changes nothing for the default data; it guarantees the same
+    treatment for any other text passed in. Case-preserving alternatives, used
+    with the ``keep_case`` variant of the data, are in
+    ``scripts/case_experiment.py`` (see the README section "Does
+    capitalization help?").
     """
     vectorizer = layers.TextVectorization(
         max_tokens=max_tokens,
