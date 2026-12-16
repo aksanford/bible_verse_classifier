@@ -32,6 +32,8 @@ kjv_raw <- read_version("t_kjv.csv") # King James Version (Standardized)
 web_raw <- read_version("t_web.csv") # World English Bible (Completed 2020)
 wbt_raw <- read_version("t_wbt.csv") # Webster's Bible (1833)
 bbe_raw <- read_version("t_bbe.csv") # Bible in Basic English (1941)
+asv_raw <- read_version("t_asv.csv") # American Standard Version (1901)
+ylt_raw <- read_version("t_ylt.csv") # Young's Literal Translation (1862)
 ```
 
 *Remove version-specific markup*
@@ -246,6 +248,23 @@ val <- training(split2)
 test <- testing(split2)
 ```
 
+*Cross-validation folds*
+
+Model selection uses 5-fold cross-validation on train + validation, so the test set is only used once, at the very end. The folds follow the same rules as the split: whole groups go to one fold, and folds are stratified by book. They are drawn with their own seed after the split, so adding them did not change the split.
+
+```{r}
+set.seed(2412)
+cv <- group_vfold_cv(bind_rows(train, val), group = grp, v = 5, strata = grp_book, pool = 0)
+
+cv_folds <- map2(cv$splits, seq_along(cv$splits), \(s, k) {
+  assessment(s) |> distinct(id, grp) |> mutate(fold = k)
+}) |>
+  list_rbind() |>
+  arrange(id)
+
+cv_folds |> count(fold, name = "verses")
+```
+
 ```{r}
 bind_rows(
   train = train |> distinct(id, b),
@@ -458,6 +477,22 @@ wbt_cln <- clean_unseen(wbt_cln)
 bbe_cln <- clean_unseen(bbe_cln)
 ```
 
+*Extra text for word embeddings: ASV and YLT*
+
+The cross-validation experiment trains word vectors on Bible text without using labels. ASV and YLT supply extra text for that. They are never classified, so they are not aligned verse by verse; they only go through the shared cleaning, after removing digits (ASV appends Psalm headings such as "Psalm 4") and empty rows.
+
+```{r}
+clean_corpus <- function(df) {
+  df |>
+    mutate(t = str_remove_all(t, "\\d+")) |>
+    select(id, b, c, v, t) |>
+    clean_unseen()
+}
+
+asv_cln <- clean_corpus(asv_raw)
+ylt_cln <- clean_corpus(ylt_raw)
+```
+
 *Check the output*
 
 These checks stop the render if anything that was cleaned above creeps back in.
@@ -473,13 +508,21 @@ check_text <- function(t) {
 
 all_splits <- bind_rows(train = train, val = val, test = test, .id = "split")
 
-walk(list(all_splits$t, wbt_cln$t, bbe_cln$t), check_text)
+walk(list(all_splits$t, wbt_cln$t, bbe_cln$t, asv_cln$t, ylt_cln$t), check_text)
 
 stopifnot(
   all(count(all_splits, id)$n == 2),                    # every verse has KJV + WEB
   all(count(all_splits, id, version)$n == 1),
   all(count(distinct(all_splits, id, split), id)$n == 1), # no verse in two splits
   !any(c(empty_ids, identical_ids) %in% all_splits$id)
+)
+
+# Folds cover exactly train + validation, each verse once, and never split a group
+stopifnot(
+  setequal(cv_folds$id, c(train$id, val$id)),
+  !anyDuplicated(cv_folds$id),
+  !any(cv_folds$id %in% test$id),
+  all(count(distinct(cv_folds, grp, fold), grp)$n == 1)
 )
 
 # No text appears in more than one split
@@ -513,7 +556,10 @@ all_splits |> write_csv(file.path(out_dir, "d_bibles.csv"))
 train |> write_csv(file.path(out_dir, "d_trn.csv"))
 val |> write_csv(file.path(out_dir, "d_val.csv"))
 test |> write_csv(file.path(out_dir, "d_test.csv"))
+cv_folds |> write_csv(file.path(out_dir, "folds.csv"))
 
 wbt_cln |> write_csv(file.path(out_dir, "wbt_cln.csv"))
 bbe_cln |> write_csv(file.path(out_dir, "bbe_cln.csv"))
+asv_cln |> write_csv(file.path(out_dir, "asv_cln.csv"))
+ylt_cln |> write_csv(file.path(out_dir, "ylt_cln.csv"))
 ```

@@ -22,6 +22,8 @@ dependencies = [
 
 [project.optional-dependencies]
 analysis = ["umap-learn", "jupyter"]
+embeddings = ["gensim"]
+transformers = ["torch", "transformers", "datasets", "accelerate"]
 dev = ["pytest"]
 
 [tool.setuptools.packages.find]
