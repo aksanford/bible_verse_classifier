@@ -1,3 +1,5 @@
+import hashlib
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -93,6 +95,15 @@ def test_early_stopping_split_is_grouped_and_about_ten_percent():
 def test_freeze_test_ids_is_stable(tmp_path):
     test = _corpus().head(20)
     assert freeze_test_ids(test, tmp_path / "a") == freeze_test_ids(test.sample(frac=1, random_state=0), tmp_path / "b")
+
+
+def test_freeze_test_ids_writes_lf_bytes(tmp_path):
+    test = _corpus().head(3)
+    digest = freeze_test_ids(test, tmp_path)
+    expected = ("\n".join(map(str, sorted(test["id"].unique()))) + "\n").encode()
+    assert (tmp_path / "test_ids.txt").read_bytes() == expected
+    assert digest == hashlib.sha256(expected).hexdigest()
+    assert (tmp_path / "test_ids.sha256").read_bytes() == f"{digest}  test_ids.txt\n".encode()
 
 
 def test_oof_frame_thresholds_at_one_half():
