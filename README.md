@@ -130,9 +130,20 @@ A single validation split of about 6,100 rows gives an accuracy with a standard 
 - **Character trigrams hurt** in every run (−2.7 points on average), probably because the average pooling now averages over about five times as many tokens, most of them shared by both versions, which dilutes the decisive words.
 - Every network is still 2 to 3 points behind the NB-SVM baseline.
 
-Per-fold results: [`docs/results/cv/phase1_results.csv`](docs/results/cv/phase1_results.csv).
+SD in both tables is across all runs (5 folds, × 2 seeds for the networks). Under the plan's [selection rules](docs/experiment_plan.md#selection-rules), a change is kept only if its paired difference from the current best has a 95 % interval that excludes zero. Over the 10 fold × seed pairs (approximate, since the two seeds share folds):
 
-Per-fold results: [`docs/results/cv/phase0_results.csv`](docs/results/cv/phase0_results.csv). Reproduce with `python scripts/cv_experiment.py` (add `--runs B0ES I1full I1min2 I2bigram I3char` for phase 1). The phases that need large downloads or a GPU (pretrained word vectors, transformer fine-tuning) run on Google Colab with [`notebooks/colab/`](notebooks/colab/); they save to Google Drive after every fold and resume after a dropped session.
+| Run | Difference vs B0ES | 95 % interval | Kept? |
+|---|---|---|---|
+| I2bigram | +0.59 | −1.07 to +2.25 | Not yet: retest with a stability fix |
+| I1full | +0.18 | −0.19 to +0.55 | No: within noise, so the simpler 10k cap stays |
+| I1min2 | −0.35 | −1.27 to +0.57 | No |
+| I3char | −2.72 | −4.13 to −1.31 | No: reliably worse |
+
+So the network goes into phase 2 with its original input and early stopping, and bigrams stay on the list as a candidate.
+
+**Phases 2 to 5** (pretrained embeddings, architecture and training, fine-tuned transformers, then tuning and the final ensemble) are in progress. Their results will be added here as each finishes, and the final model will then be scored once on the sealed test set.
+
+Per-fold results: [`phase0_results.csv`](docs/results/cv/phase0_results.csv) and [`phase1_results.csv`](docs/results/cv/phase1_results.csv) in `docs/results/cv/`. Reproduce with `python scripts/cv_experiment.py` (add `--runs B0ES I1full I1min2 I2bigram I3char` for phase 1). The phases that need large downloads or a GPU (pretrained word vectors, transformer fine-tuning) run on Google Colab with [`notebooks/colab/`](notebooks/colab/); they save to Google Drive after every fold and resume after a dropped session.
 
 ## Approach
 
@@ -185,7 +196,7 @@ The full write-up is in the accompanying paper.
 ├── scripts/
 │   ├── train.py           # train final model, report test metrics, save model
 │   ├── case_experiment.py # capitalization / punctuation experiment (10 seeds)
-│   └── cv_experiment.py   # cross-validation runs (B0 and phase 0 baselines)
+│   └── cv_experiment.py   # cross-validation runs (phases 0 and 1)
 ├── notebooks/
 │   ├── 01_train_and_tune.ipynb      # tuning, seed/split stability, validation results, CV baselines
 │   ├── 02_model_diagnostics.ipynb   # what the model learned, calibration, unseen versions
@@ -217,6 +228,7 @@ pip install -e ".[analysis,dev]"
 3. **Compare models by cross-validation (Python).**
    ```bash
    python scripts/cv_experiment.py  # B0 and the phase 0 baselines; results in outputs/cv/
+   python scripts/cv_experiment.py --runs B0ES I1full I1min2 I2bigram I3char  # phase 1
    ```
    `scripts/train.py` refits the original model on train + validation and scores the test set. The test set is sealed during the cross-validation experiment, so hold off on it until a final model is chosen.
 4. **Explore.** Open the notebooks in `notebooks/`.
