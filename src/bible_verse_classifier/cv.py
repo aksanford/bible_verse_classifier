@@ -92,10 +92,12 @@ def freeze_test_ids(test: pd.DataFrame, out_dir: Path | str) -> str:
     """Write the sorted test ids and their SHA-256 so later runs can check the test set is unchanged."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / "test_ids.txt"
-    path.write_text("\n".join(map(str, np.sort(test["id"].unique()))) + "\n")
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    (out_dir / "test_ids.sha256").write_text(f"{digest}  test_ids.txt\n")
+    # Write bytes, not text, so the file (and its digest) uses LF line endings on every OS;
+    # text mode on Windows would write CRLF and change the hash.
+    data = ("\n".join(map(str, np.sort(test["id"].unique()))) + "\n").encode("ascii")
+    (out_dir / "test_ids.txt").write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    (out_dir / "test_ids.sha256").write_bytes(f"{digest}  test_ids.txt\n".encode("ascii"))
     return digest
 
 
