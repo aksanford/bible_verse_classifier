@@ -15,6 +15,10 @@ Runs (see docs/experiment_plan.md for the full plan):
     I1min2   phase 1: whole vocabulary minus words seen once in training
     I2bigram phase 1: word bigrams added as tokens (fastText style)
     I3char   phase 1: character trigrams of every word added as tokens
+    A1avgmax phase 3: average + max pooling concatenated
+    A2cnn    phase 3: 1D CNN, kernels 2-4, global max pooling
+    A3bigru  phase 3: bidirectional GRU(64)
+    T1reg    phase 3: AdamW weight decay, SpatialDropout, label smoothing 0.05
 
 Every network after B0 uses early stopping on a grouped 10% of each training fold.
 
@@ -33,6 +37,7 @@ from pathlib import Path
 import pandas as pd
 
 from bible_verse_classifier import config
+from bible_verse_classifier.architectures import builder
 from bible_verse_classifier.baselines import BASELINES, has_archaic_marker
 from bible_verse_classifier.cv import add_char_trigrams, freeze_test_ids, iter_folds, load_cv_data, oof_frame, summarise
 
@@ -46,6 +51,12 @@ NETWORK_RUNS = {
         "text_transform": add_char_trigrams,
         "vectorizer_kwargs": {"standardize": None, "max_tokens": 30_000, "seq_length": 512},
     },
+    # Phase 3 keeps the phase 1 reference input (10k words): no input variant
+    # beat B0ES by more than the fold-to-fold noise.
+    "A1avgmax": {"build": builder("A1")},
+    "A2cnn": {"build": builder("A2")},
+    "A3bigru": {"build": builder("A3")},
+    "T1reg": {"build": builder("T1")},
 }
 FIELDS = ["run", "fold", "seed", "val_acc", "undecided_acc", "n_val", "epochs_run", "best_epoch", "seconds"]
 
