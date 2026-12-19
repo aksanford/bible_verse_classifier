@@ -11,7 +11,7 @@ This project trains a feed-forward network to classify verses as **King James Ve
 
 **Headline result (paper):** **91.24 % test accuracy** on 6,220 held-out verses, with errors split almost evenly between the two classes. The network also places two translations it never saw on the right side of the Early Modern / Modern English divide.
 
-**Current work (December 2026):** the cleaning and split have been revised, and models are now compared by 5-fold cross-validation on train + validation, with the new test set sealed until a final model is chosen. On the revised data the original network averages **90.44 %** cross-validated accuracy (90.80 % with early stopping), and an untuned linear model (NB-SVM on word n-grams) already reaches **93.63 %**. See [Cross-validation experiment](#cross-validation-experiment-december-2026).
+**Current work (December 2026):** the cleaning and split have been revised, and models are now compared by 5-fold cross-validation on train + validation, with the new test set sealed until a final model is chosen. On the revised data the original network averages **90.44 %** cross-validated accuracy (90.80 % with early stopping), and an untuned linear model (NB-SVM on word n-grams) already reaches **93.63 %**. Swapping the average pooling for a small 1D CNN lifts the network to **92.95 %**. See [Cross-validation experiment](#cross-validation-experiment-december-2026).
 
 ## Results at a glance
 
@@ -130,9 +130,38 @@ A single validation split of about 6,100 rows gives an accuracy with a standard 
 - **Character trigrams hurt** in every run (−2.7 points on average), probably because the average pooling now averages over about five times as many tokens, most of them shared by both versions, which dilutes the decisive words.
 - Every network is still 2 to 3 points behind the NB-SVM baseline.
 
-Per-fold results: [`docs/results/cv/phase1_results.csv`](docs/results/cv/phase1_results.csv).
+SD in both tables is across all runs (5 folds, × 2 seeds for the networks). Under the plan's [selection rules](docs/experiment_plan.md#selection-rules), a change is kept only if its paired difference from the current best has a 95 % interval that excludes zero. Over the 10 fold × seed pairs (approximate, since the two seeds share folds):
 
-Per-fold results: [`docs/results/cv/phase0_results.csv`](docs/results/cv/phase0_results.csv). Reproduce with `python scripts/cv_experiment.py` (add `--runs B0ES I1full I1min2 I2bigram I3char` for phase 1). The phases that need large downloads or a GPU (pretrained word vectors, transformer fine-tuning) run on Google Colab with [`notebooks/colab/`](notebooks/colab/); they save to Google Drive after every fold and resume after a dropped session.
+| Run | Difference vs B0ES | 95 % interval | Kept? |
+|---|---|---|---|
+| I2bigram | +0.59 | −1.07 to +2.25 | Not yet: retest with a stability fix |
+| I1full | +0.18 | −0.19 to +0.55 | No: within noise, so the simpler 10k cap stays |
+| I1min2 | −0.35 | −1.27 to +0.57 | No |
+| I3char | −2.72 | −4.13 to −1.31 | No: reliably worse |
+
+So the network goes into phase 2 with its original input and early stopping, and bigrams stay on the list as a candidate.
+
+**Phase 3: architecture and training.** Four changes to the network itself, on the original input (10k words) with early stopping, 5 folds × 2 seeds, each paired with B0ES on the same fold and seed.
+
+| Run | Change | CV accuracy (SD) | vs B0ES, 95 % interval | Wins | Rule-undecided |
+|---|---|---|---|---|---|
+| A2cnn | 1D CNN: 64 filters each of width 2, 3 and 4, global max pooling | **92.95 %** (0.30) | +2.15 (+1.83 to +2.47) | 10 / 10 | 91.25 % |
+| A3bigru | Bidirectional GRU(64), padding masked | 92.58 % (0.28) | +1.78 (+1.51 to +2.05) | 10 / 10 | 90.89 % |
+| A1avgmax | Average and max pooling, concatenated | 91.29 % (0.35) | +0.49 (+0.04 to +0.94) | 7 / 10 | 89.11 % |
+| B0ES | Original network, early stopping (from phase 1) | 90.80 % (0.42) | | | 88.64 % |
+| T1reg | AdamW (weight decay 1e-4), SpatialDropout 0.2, label smoothing 0.05 | 90.51 % (1.05) | −0.29 (−0.97 to +0.39) | 4 / 10 | 88.34 % |
+
+- **Word order is worth about 2 points.** Both models that see neighbouring words beat the average-pooling network in every run, and both are steadier across folds and seeds than B0ES.
+- **The CNN beats the BiGRU** by 0.37 points (95 % interval +0.06 to +0.67, 7 of 10 runs) and trains about 3 times faster (75 s vs 224 s per run), so it is the ground-up model carried into tuning.
+- **Max pooling alongside the average** gives a small gain whose interval only just excludes zero.
+- **Extra regularization does not help.** Early stopping already stops overfitting, and the added terms make runs less stable (one run fell to 88.1 %).
+- The CNN peaks fast (best epoch 2 on average, against 5.6 for B0ES). It still trails the untuned NB-SVM by about 0.7 points, and is below it on every fold.
+
+These runs were compared with B0ES because phase 2 (pretrained embeddings) had not finished when phase 3 ran.
+
+**Phases 2, 4 and 5** (pretrained embeddings, fine-tuned transformers, then tuning and the final ensemble) are in progress. Their results will be added here as each finishes, and the final model will then be scored once on the sealed test set.
+
+Per-fold results: [`phase0_results.csv`](docs/results/cv/phase0_results.csv) and [`phase1_results.csv`](docs/results/cv/phase1_results.csv) and [`phase3_results.csv`](docs/results/cv/phase3_results.csv) in `docs/results/cv/`. Reproduce with `python scripts/cv_experiment.py` (add `--runs B0ES I1full I1min2 I2bigram I3char` for phase 1, or `--runs A1avgmax A2cnn A3bigru T1reg` for phase 3). The phases that need large downloads or a GPU (pretrained word vectors, transformer fine-tuning) run on Google Colab with [`notebooks/colab/`](notebooks/colab/); they save to Google Drive after every fold and resume after a dropped session.
 
 ## Approach
 
@@ -179,13 +208,14 @@ The full write-up is in the accompanying paper.
 │   ├── plots.py       # training curves, confusion matrix, reliability diagram, …
 │   ├── cv.py          # cross-validation folds, early-stopping hold-out, out-of-fold predictions
 │   ├── baselines.py   # linear (TF-IDF, NB-SVM) and shortcut-rule baselines
+│   ├── architectures.py # phase 3 variants: avg+max pooling, CNN, BiGRU, extra regularization
 │   ├── pretrained.py  # pretrained word vectors (GloVe, fastText, Bible word2vec)
 │   ├── embedding_cv.py # phase 2 runner: learned vs pretrained embeddings
 │   └── hf.py          # phase 4: fine-tuning transformers on one fold, resumable
 ├── scripts/
 │   ├── train.py           # train final model, report test metrics, save model
 │   ├── case_experiment.py # capitalization / punctuation experiment (10 seeds)
-│   └── cv_experiment.py   # cross-validation runs (B0 and phase 0 baselines)
+│   └── cv_experiment.py   # cross-validation runs (phases 0, 1 and 3)
 ├── notebooks/
 │   ├── 01_train_and_tune.ipynb      # tuning, seed/split stability, validation results, CV baselines
 │   ├── 02_model_diagnostics.ipynb   # what the model learned, calibration, unseen versions
@@ -217,6 +247,8 @@ pip install -e ".[analysis,dev]"
 3. **Compare models by cross-validation (Python).**
    ```bash
    python scripts/cv_experiment.py  # B0 and the phase 0 baselines; results in outputs/cv/
+   python scripts/cv_experiment.py --runs B0ES I1full I1min2 I2bigram I3char  # phase 1
+   python scripts/cv_experiment.py --runs A1avgmax A2cnn A3bigru T1reg       # phase 3
    ```
    `scripts/train.py` refits the original model on train + validation and scores the test set. The test set is sealed during the cross-validation experiment, so hold off on it until a final model is chosen.
 4. **Explore.** Open the notebooks in `notebooks/`.
@@ -227,7 +259,7 @@ Training runs comfortably on a CPU: the final 10-epoch fit takes about 2 minutes
 
 ## Limitations and next steps
 
-- Global average pooling throws away word order. An RNN or transformer could pick up syntax as well as vocabulary.
+- Global average pooling throws away word order. In the cross-validation experiment a CNN or BiGRU that keeps local word order gains about 2 points (see phase 3 above); the paper's model does not have that.
 - Capitalization of divine terms did not improve accuracy once sentence-initial capitals were removed (see [above](#does-capitalization-help)). The `keep_case` option is there if a case-sensitive model (for example a transformer) is tried later.
 - The paper's headline numbers predate the revised cleaning and the shuffling fix. The notebooks and figures have been rerun on the revised data (validation split), and the new test-set result will come from the cross-validation experiment's final model.
 - KJV vs. WEB is a deliberately simple binary framing. The softmax output extends directly to more translations.

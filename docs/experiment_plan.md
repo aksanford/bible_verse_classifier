@@ -1,6 +1,6 @@
 # Experiment plan: best accuracy on held-out verses
 
-Andrew Sanford, December 2026. Status: phases 0 and 1 complete; later phases not yet run.
+Andrew Sanford, December 2026. Status: phases 0, 1 and 3 complete; phases 2 and 4 running; phase 5 not started.
 
 ## Summary
 
@@ -37,6 +37,32 @@ The rule fires on 43% of KJV verses and 0.7% of WEB verses, so it is precise but
 | I3char | Words + character trigrams | 88.09% (2.19) | 88.84% | 0 / 10 |
 
 Early stopping alone adds 0.36 points over B0 and cuts the spread from 1.17 to 0.42. Bigrams gain about 1.3 points on folds 1–4 but two fold-5 runs collapsed after stopping at epochs 2 and 6, so they are not yet a clear win under the selection rules; carry them forward with a stability fix (patience 3 or a lower learning rate). Character trigrams hurt in every run. Every network is still 2–3 points behind NB-SVM.
+
+SD in both tables is across all runs (5 folds, × 2 seeds for the networks).
+
+**Paired test against B0ES** (mean difference over the 10 fold × seed pairs, 95% t interval; the two seeds share folds, so the interval is approximate):
+
+| Run | Difference vs B0ES | 95% interval | Kept? |
+| --- | --- | --- | --- |
+| I2bigram | +0.59 | −1.07 to +2.25 | Not yet: retest with a stability fix |
+| I1full | +0.18 | −0.19 to +0.55 | No: within noise, keep the simpler 10k cap |
+| I1min2 | −0.35 | −1.27 to +0.57 | No |
+| I3char | −2.72 | −4.13 to −1.31 | No: reliably worse |
+
+No input change clears the selection rule, so the network goes into phase 2 with its original input and early stopping. Bigrams stay on the list because they won 8 of 10 pairs; only the fold-5 collapses keep them from a clear win.
+
+**Phase 3 (ground-up model and training) is done.** Original input (10k words), early stopping, 5 folds × 2 seeds, each run paired with B0ES on the same fold and seed. Phase 2 had not finished, so B0ES stays the reference.
+
+| Run | Change | CV accuracy (SD) | vs B0ES, 95% interval | Wins | Rule-undecided |
+| --- | --- | --- | --- | --- | --- |
+| A2cnn | 1D CNN, 64 filters × kernels 2–4, global max pool | 92.95% (0.30) | +2.15 (+1.83 to +2.47) | 10 / 10 | 91.25% |
+| A3bigru | BiGRU(64), padding masked | 92.58% (0.28) | +1.78 (+1.51 to +2.05) | 10 / 10 | 90.89% |
+| A1avgmax | Average + max pooling | 91.29% (0.35) | +0.49 (+0.04 to +0.94) | 7 / 10 | 89.11% |
+| T1reg | AdamW 1e-4, SpatialDropout 0.2, label smoothing 0.05 | 90.51% (1.05) | −0.29 (−0.97 to +0.39) | 4 / 10 | 88.34% |
+
+The CNN and BiGRU both clear the selection rule against B0ES, gaining about 2 points from local word order, and both are steadier across runs. The CNN beats the BiGRU by 0.37 points (+0.06 to +0.67) and is about 3 times faster (75 s vs 224 s per run), so the CNN is the ground-up family taken into phase 5 tuning. Avg + max pooling just clears the rule but is well behind the CNN. T1 regularization does not help on top of early stopping. The CNN stops early (best epoch 2 on average) and is still about 0.7 points below the untuned NB-SVM on every fold.
+
+**Phases 2, 4 and 5 (not yet reported).** As of December 18: phase 2 (embeddings) is running on the laptop and phase 4 (fine-tuned transformers) in Colab. Phase 5 (tuning, shortlist and ensemble) waits for those. Each phase's results will be added here as it finishes, then the final model is scored once on the sealed test set.
 
 ## Evaluation design
 
@@ -204,6 +230,8 @@ Model runs wait for the revised R cleaning, but the harness can be built and dry
 - [x] Tests: no text group in two folds, both versions in one fold, test ids never in a fold
 - [x] Colab notebooks for phases 2 and 4 (`notebooks/colab/`), resumable from Google Drive
 - [x] B0 and phase 0 run on the R folds (`docs/results/cv/phase0_results.csv`)
+- [x] Phase 1 run on the R folds (`docs/results/cv/phase1_results.csv`)
+- [x] Phase 3 run on the R folds (`docs/results/cv/phase3_results.csv`, `architectures.py`; PR #6)
 
 **Write-up deliverables:** per-phase results in `docs/results/cv/`, comparison plots in the notebooks, and a README section on the CV design and the final held-out result.
 
