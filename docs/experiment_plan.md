@@ -1,6 +1,6 @@
 # Experiment plan: best accuracy on held-out verses
 
-Andrew Sanford, December 2026. Status: phases 0, 1 and 3 complete; phases 2 and 4 running; phase 5 not started.
+Andrew Sanford, December 2026. Status: phases 0 to 3 complete; phase 4 running; phase 5 not started.
 
 ## Summary
 
@@ -51,7 +51,26 @@ SD in both tables is across all runs (5 folds, × 2 seeds for the networks).
 
 No input change clears the selection rule, so the network goes into phase 2 with its original input and early stopping. Bigrams stay on the list because they won 8 of 10 pairs; only the fold-5 collapses keep them from a clear win.
 
-**Phase 3 (ground-up model and training) is done.** Original input (10k words), early stopping, 5 folds × 2 seeds, each run paired with B0ES on the same fold and seed. Phase 2 had not finished, so B0ES stays the reference.
+**Phase 2 (embeddings) is done.** Run on the laptop, 5 folds × 2 seeds, each run paired with P0 (learned from scratch) on the same machine, fold and seed.
+
+| Run | Embeddings | CV accuracy (SD) | vs P0, 95% interval | Wins | Coverage |
+| --- | --- | --- | --- | --- | --- |
+| P5 | P4-ft + learned 32-dim embedding | 90.79% (0.70) | +0.76 (−0.55 to +2.06) | 6 / 10 | 99.96% |
+| P4-ft | Bible word2vec (fold's training verses + ASV + YLT), fine-tuned | 90.66% (0.78) | +0.62 (−0.41 to +1.65) | 7 / 10 | 99.96% |
+| P3-ft | fastText crawl-300d-2M (.vec), fine-tuned | 90.36% (1.42) | +0.33 (−0.62 to +1.28) | 6 / 10 | 93.84% |
+| P1-ft | GloVe 6B 300d, fine-tuned | 90.32% (1.24) | +0.29 (−0.33 to +0.90) | 6 / 10 | 80.45% |
+| P2-ft | GloVe 840B 300d, fine-tuned | 90.14% (1.31) | +0.10 (−0.71 to +0.91) | 4 / 10 | 94.38% |
+| P0 | Learned from scratch | 90.03% (1.72) | | | |
+| P3-frz | fastText, frozen | 87.18% (0.56) | −2.86 (−4.07 to −1.64) | 1 / 10 | 93.84% |
+| P2-frz | GloVe 840B, frozen | 86.12% (0.63) | −3.91 (−5.30 to −2.53) | 1 / 10 | 94.38% |
+| P4-frz | Bible word2vec, frozen | 85.40% (0.48) | −4.64 (−5.95 to −3.32) | 0 / 10 | 99.96% |
+| P1-frz | GloVe 6B, frozen | 83.65% (0.56) | −6.38 (−7.78 to −4.98) | 0 / 10 | 80.45% |
+
+No pretrained table clears the selection rule: fine-tuned vectors are all within noise of learning from scratch, and frozen ones cost 3 to 6 points. The Bible word2vec leads (P5 +0.76, P4-ft +0.62), but both gains shrink to about +0.2 without P0's one weak pair (fold 4, seed 62095), and P5 is no better than P4-ft (+0.13, −0.51 to +0.78). Coverage does not predict accuracy (GloVe 6B covers 80% and fine-tunes as well as the others). So the ground-up network keeps learned embeddings and pretrained vectors drop out of phase 5.
+
+In 12 of the 60 fine-tuned or from-scratch runs, training stopped after epoch 1 or 2 and scored 85.8 to 90.1%. P0 has three of them, which is why it (90.03%) sits below the identical B0ES from the cloud (90.80%, difference within noise), and it makes patience a phase 5 setting to test. P3 used `crawl-300d-2M.vec`, not the subword `.bin` (laptop RAM). P4 and P5 are from a rerun: in the first run gensim 4.4.0 treated a word2vec dot product of exactly −1.0 as an error and used 0.0 instead (the `our_dot_float` warnings); the rerun patched this in memory, logged no warnings, and left the conclusion unchanged.
+
+**Phase 3 (ground-up model and training) is done.** Original input (10k words), early stopping, 5 folds × 2 seeds, each run paired with B0ES on the same fold and seed. Phase 2 had not finished, so B0ES is the reference (and phase 2 found nothing to replace it).
 
 | Run | Change | CV accuracy (SD) | vs B0ES, 95% interval | Wins | Rule-undecided |
 | --- | --- | --- | --- | --- | --- |
@@ -62,7 +81,7 @@ No input change clears the selection rule, so the network goes into phase 2 with
 
 The CNN and BiGRU both clear the selection rule against B0ES, gaining about 2 points from local word order, and both are steadier across runs. The CNN beats the BiGRU by 0.37 points (+0.06 to +0.67) and is about 3 times faster (75 s vs 224 s per run), so the CNN is the ground-up family taken into phase 5 tuning. Avg + max pooling just clears the rule but is well behind the CNN. T1 regularization does not help on top of early stopping. The CNN stops early (best epoch 2 on average) and is still about 0.7 points below the untuned NB-SVM on every fold.
 
-**Phases 2, 4 and 5 (not yet reported).** As of December 18: phase 2 (embeddings) is running on the laptop and phase 4 (fine-tuned transformers) in Colab. Phase 5 (tuning, shortlist and ensemble) waits for those. Each phase's results will be added here as it finishes, then the final model is scored once on the sealed test set.
+**Phases 4 and 5 (not yet reported).** As of December 19: phase 4 (fine-tuned transformers) is running in Colab. Phase 5 (tuning, shortlist and ensemble) waits for those. Each phase's results will be added here as it finishes, then the final model is scored once on the sealed test set.
 
 ## Evaluation design
 
@@ -231,6 +250,7 @@ Model runs wait for the revised R cleaning, but the harness can be built and dry
 - [x] Colab notebooks for phases 2 and 4 (`notebooks/colab/`), resumable from Google Drive
 - [x] B0 and phase 0 run on the R folds (`docs/results/cv/phase0_results.csv`)
 - [x] Phase 1 run on the R folds (`docs/results/cv/phase1_results.csv`)
+- [x] Phase 2 run on the laptop (`docs/results/cv/phase2_results.csv`)
 - [x] Phase 3 run on the R folds (`docs/results/cv/phase3_results.csv`, `architectures.py`; PR #6)
 
 **Write-up deliverables:** per-phase results in `docs/results/cv/`, comparison plots in the notebooks, and a README section on the CV design and the final held-out result.

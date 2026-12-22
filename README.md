@@ -141,6 +141,30 @@ SD in both tables is across all runs (5 folds, × 2 seeds for the networks). Und
 
 So the network goes into phase 2 with its original input and early stopping, and bigrams stay on the list as a candidate.
 
+**Phase 2: pretrained word embeddings.** The original network (10k words, early stopping) with its embedding layer initialised from pretrained word vectors, either frozen or fine-tuned. Run on the laptop, 5 folds × 2 seeds, each paired with P0 (the same network learned from scratch, on the same machine, fold and seed). *Coverage* is the share of each fold's vocabulary that the vector table contains.
+
+| Run | Embeddings | CV accuracy (SD) | vs P0, 95 % interval | Wins | Coverage |
+|---|---|---|---|---|---|
+| P5 | P4 vectors, fine-tuned, + a learned 32-dimension embedding | 90.79 % (0.70) | +0.76 (−0.55 to +2.06) | 6 / 10 | 99.96 % |
+| P4-ft | word2vec trained on each fold's training verses + ASV + YLT, fine-tuned | 90.66 % (0.78) | +0.62 (−0.41 to +1.65) | 7 / 10 | 99.96 % |
+| P3-ft | fastText Common Crawl 300d, fine-tuned | 90.36 % (1.42) | +0.33 (−0.62 to +1.28) | 6 / 10 | 93.84 % |
+| P1-ft | GloVe 6B 300d (Wikipedia + Gigaword), fine-tuned | 90.32 % (1.24) | +0.29 (−0.33 to +0.90) | 6 / 10 | 80.45 % |
+| P2-ft | GloVe 840B 300d (Common Crawl), fine-tuned | 90.14 % (1.31) | +0.10 (−0.71 to +0.91) | 4 / 10 | 94.38 % |
+| P0 | Learned from scratch (reference) | 90.03 % (1.72) | | | |
+| P3-frz | fastText, frozen | 87.18 % (0.56) | −2.86 (−4.07 to −1.64) | 1 / 10 | 93.84 % |
+| P2-frz | GloVe 840B, frozen | 86.12 % (0.63) | −3.91 (−5.30 to −2.53) | 1 / 10 | 94.38 % |
+| P4-frz | Bible word2vec, frozen | 85.40 % (0.48) | −4.64 (−5.95 to −3.32) | 0 / 10 | 99.96 % |
+| P1-frz | GloVe 6B, frozen | 83.65 % (0.56) | −6.38 (−7.78 to −4.98) | 0 / 10 | 80.45 % |
+
+- **Pretrained vectors don't help.** Every fine-tuned table lands within noise of learning from scratch. The Bible-trained word2vec does best, alone (P4-ft) or beside a learned embedding (P5), but neither interval excludes zero, and most of their lead comes from one weak P0 run (fold 4, seed 62095, 85.8 %): without that pair both gains shrink to about +0.2 points. P5 is not better than P4-ft either (+0.13, −0.51 to +0.78).
+- **Frozen vectors cost 3 to 6 points.** General-purpose vectors don't encode which version a word belongs to; fine-tuning recovers 3 to 7 points over the frozen version of the same table in every run.
+- **Coverage doesn't predict accuracy.** GloVe 6B misses a fifth of the vocabulary yet fine-tunes as well as tables that cover 94 to 100 % of it, because the network relearns the decisive words anyway.
+- **Early stopping is fragile with patience 2.** In 12 of the 60 fine-tuned or from-scratch runs the network stopped after its first or second epoch, and those runs scored 85.8 to 90.1 %. P0 has three of them, which is why it averages 90.03 % here against 90.80 % for the identical B0ES in the cloud (the difference is within noise). Phase 5 should test more patience or a lower learning rate.
+- One departure from the plan: P3 used the plain `crawl-300d-2M.vec` table instead of the subword `.bin` (the laptop has too little RAM for it), so words missing from the table get no vector.
+- The P4 and P5 rows are a rerun. In the first run, gensim 4.4.0 treated a word2vec dot product of exactly −1.0 as an error (it printed `our_dot_float` warnings and used 0.0 instead), which happened a few times per training. The rerun patched that in memory and logged no warnings; P4-ft moved from 90.46 % to 90.66 % and P5 from 89.82 % to 90.79 %, and the conclusion did not change.
+
+So the network keeps its learned embeddings, and pretrained word vectors drop out of phase 5.
+
 **Phase 3: architecture and training.** Four changes to the network itself, on the original input (10k words) with early stopping, 5 folds × 2 seeds, each paired with B0ES on the same fold and seed.
 
 | Run | Change | CV accuracy (SD) | vs B0ES, 95 % interval | Wins | Rule-undecided |
@@ -157,11 +181,11 @@ So the network goes into phase 2 with its original input and early stopping, and
 - **Extra regularization does not help.** Early stopping already stops overfitting, and the added terms make runs less stable (one run fell to 88.1 %).
 - The CNN peaks fast (best epoch 2 on average, against 5.6 for B0ES). It still trails the untuned NB-SVM by about 0.7 points, and is below it on every fold.
 
-These runs were compared with B0ES because phase 2 (pretrained embeddings) had not finished when phase 3 ran.
+These runs were compared with B0ES because phase 2 had not finished when phase 3 ran; since phase 2 found no gain from pretrained vectors, B0ES is still the right reference.
 
-**Phases 2, 4 and 5** (pretrained embeddings, fine-tuned transformers, then tuning and the final ensemble) are in progress. Their results will be added here as each finishes, and the final model will then be scored once on the sealed test set.
+**Phases 4 and 5** (fine-tuned transformers, then tuning and the final ensemble) are in progress. Their results will be added here as each finishes, and the final model will then be scored once on the sealed test set.
 
-Per-fold results: [`phase0_results.csv`](docs/results/cv/phase0_results.csv) and [`phase1_results.csv`](docs/results/cv/phase1_results.csv) and [`phase3_results.csv`](docs/results/cv/phase3_results.csv) in `docs/results/cv/`. Reproduce with `python scripts/cv_experiment.py` (add `--runs B0ES I1full I1min2 I2bigram I3char` for phase 1, or `--runs A1avgmax A2cnn A3bigru T1reg` for phase 3). The phases that need large downloads or a GPU (pretrained word vectors, transformer fine-tuning) run on Google Colab with [`notebooks/colab/`](notebooks/colab/); they save to Google Drive after every fold and resume after a dropped session.
+Per-fold results: [`phase0_results.csv`](docs/results/cv/phase0_results.csv), [`phase1_results.csv`](docs/results/cv/phase1_results.csv), [`phase2_results.csv`](docs/results/cv/phase2_results.csv) and [`phase3_results.csv`](docs/results/cv/phase3_results.csv) in `docs/results/cv/`. Reproduce with `python scripts/cv_experiment.py` (add `--runs B0ES I1full I1min2 I2bigram I3char` for phase 1, or `--runs A1avgmax A2cnn A3bigru T1reg` for phase 3). The phases that need large downloads or a GPU (pretrained word vectors, transformer fine-tuning) run on Google Colab with [`notebooks/colab/`](notebooks/colab/); they save to Google Drive after every fold and resume after a dropped session.
 
 ## Approach
 
