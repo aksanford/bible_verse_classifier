@@ -54,7 +54,7 @@ SPACE = {
 }
 
 
-ADDED_LATER = ("ema", "phrases", "phrase_init", "phrase_dropout")
+ADDED_LATER = ("ema", "phrases", "phrase_min_count", "phrase_init", "phrase_dropout")
 
 
 def config_id(p: dict) -> str:

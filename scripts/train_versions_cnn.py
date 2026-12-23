@@ -3,7 +3,8 @@
 Writes ``versions_cnn.keras`` (takes strings) and ``metrics.json`` (class order,
 settings and the cross-validation scores) to ``--out-dir``, and copies the
 configuration's out-of-fold predictions there if the tuning run has them.
-The test set is not loaded or scored.
+The test set is not loaded or scored. A network with a phrase path also gets ``phrases.txt`` and
+``phrase_weights.npz``; its ``.keras`` file then ends before the softmax.
 
 Usage:
     python scripts/train_versions_cnn.py --config-id ccbaf955 --out-dir models/versions_cnn
@@ -21,7 +22,7 @@ import tensorflow as tf
 
 from bible_verse_classifier import config
 from bible_verse_classifier.versions_cv import (
-    VERSIONS, as_text_model, ceiling_all_rows, encode_texts, fit_network, load_version_pool, predict,
+    VERSIONS, as_text_model, ceiling_all_rows, encode_texts, fit_network, load_version_pool, phrase_weights, predict,
 )
 
 
@@ -44,7 +45,20 @@ def main() -> None:
     text_model = as_text_model(model, vocab, settings)
     text_model.save(args.out_dir / "versions_cnn.keras")
     sample = pool["text"].iloc[::500].tolist()
-    gap = np.abs(text_model.predict(tf.constant(sample), verbose=0) - predict(model, encode_texts(sample, vocab))).max()
+    out = text_model.predict(tf.constant(sample), verbose=0)
+    if model.phrases:  # rebuild the scores from the saved pieces, as the app does
+        names, weights = phrase_weights(model, vocab)
+        (args.out_dir / "phrases.txt").write_text("\n".join(names), encoding="utf-8")
+        np.savez_compressed(args.out_dir / "phrase_weights.npz", coef=weights)
+        index = {name: i for i, name in enumerate(names)}
+        for row, text in zip(out, sample):
+            words = text.split()[: config.SEQ_LENGTH]
+            for n in range(1, settings["phrases"] + 1):
+                for i in range(len(words) - n + 1):
+                    j = index.get(" ".join(words[i : i + n]))
+                    row += 0 if j is None else weights[j]
+        out = np.exp(out - np.logaddexp.reduce(out, axis=1, keepdims=True))
+    gap = np.abs(out - predict(model, encode_texts(sample, vocab), phrases=model.phrases)).max()
 
     scores = ["acc_unique", "acc_all", "any_match", "macro", "logloss"] + [f"recall_{v}" for v in VERSIONS]
     metrics = {
@@ -53,6 +67,7 @@ def main() -> None:
         "config": args.config_id,
         "seed": args.seed,
         "settings": settings,
+        "output": "scores (add phrase weights, then softmax)" if model.phrases else "probabilities",
         "training": info,
         "cv": {"folds": int(results["fold"].nunique()), "seeds": sorted(results["seed"].unique().tolist()),
                **results[scores].mean().round(4).to_dict()},

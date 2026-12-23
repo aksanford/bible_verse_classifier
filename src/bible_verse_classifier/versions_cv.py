@@ -54,6 +54,7 @@ DEFAULTS = {
     "label_smoothing": 0.0,
     "decay_epochs": 0,  # > 0: cosine decay to zero over this many epochs, which is also the epoch limit
     "phrases": 0,  # 2 or 3: a direct weight per version for every word and phrase of up to this many words
+    "phrase_min_count": 2,  # phrases seen less often in training get no weight
     "phrase_init": 0.0,  # start those weights at this multiple of their naive-Bayes log-count ratios
     "phrase_dropout": 0.0,
     "ema": 0.0,  # > 0: score and keep an exponential moving average of the weights with this decay
@@ -239,6 +240,7 @@ def build_network(vocab_size: int, num_classes: int, p: Mapping, steps_per_epoch
         loss=keras.losses.CategoricalCrossentropy(label_smoothing=p["label_smoothing"]),
         metrics=["accuracy"],
     )
+    model.phrases = None
     return model
 
 
@@ -298,7 +300,7 @@ def fit_network(train_part: pd.DataFrame, versions: Sequence[str], p: Mapping, s
     keras.utils.set_random_seed(seed)
     rng = np.random.default_rng(seed)
     steps = int(np.ceil(len(X) / p["batch_size"])) + 1
-    phrases = PhraseTable(X, p["phrases"]) if p["phrases"] else None
+    phrases = PhraseTable(X, p["phrases"], p["phrase_min_count"]) if p["phrases"] else None
     model = build_network(len(vocab) + 2, len(versions), p, steps, n_phrases=len(phrases) if phrases else 0)
     model.phrases = phrases
     if phrases and p["phrase_init"]:
@@ -353,15 +355,32 @@ def fit_network(train_part: pd.DataFrame, versions: Sequence[str], p: Mapping, s
 
 
 def as_text_model(model, vocab: Sequence[str], p: Mapping, seq_length: int = config.SEQ_LENGTH):
-    """The trained network as a model that takes strings, for saving and for the app export."""
+    """The trained network as a model that takes strings, for saving and for the app export.
+
+    With a phrase path, this is the word part alone and its output is the scores
+    before the softmax: add the weights from :func:`phrase_weights` to them.
+    """
     import tensorflow as tf
     from tensorflow import keras
 
-    net = build_network(len(vocab) + 2, model.output_shape[-1], {**DEFAULTS, **p}, seq_length=seq_length)
-    net.set_weights(model.get_weights())
+    net = build_network(len(vocab) + 2, model.output_shape[-1], {**DEFAULTS, **p, "phrases": 0}, seq_length=seq_length)
+    if model.phrases:
+        net.get_layer("output").activation = keras.activations.linear
+    for layer in net.layers:
+        layer.set_weights(model.get_layer(layer.name).get_weights() if layer.weights else [])
     vectorizer = keras.layers.TextVectorization(vocabulary=list(vocab), output_mode="int", output_sequence_length=seq_length)
     text = keras.Input(shape=(1,), dtype=tf.string)
     return keras.Model(text, net(vectorizer(text)))
+
+
+def phrase_weights(model, vocab: Sequence[str]) -> tuple[list[str], np.ndarray]:
+    """The phrases of the phrase path as text, and their ``(phrases, classes)`` weights."""
+    table, names = model.phrases, []
+    for size, keys in enumerate(table.keys, start=1):
+        for key in keys.tolist():
+            ids = [key // table.base**k % table.base for k in range(size - 1, -1, -1)]
+            names.append(" ".join(vocab[i - 2] for i in ids))
+    return names, model.get_layer("phrase_weights").get_weights()[0][1:]
 
 
 # --------------------------------------------------------------------------- #

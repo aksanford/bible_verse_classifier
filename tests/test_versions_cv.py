@@ -81,3 +81,22 @@ def test_phrase_table():
     assert table(X).tolist() == [[1, 2, 0, 0, 3, 0, 0], [1, 2, 0, 0, 3, 0, 0], [0, 0, 2, 0, 0, 0, 0]]
     ratios = table.log_count_ratios(X, np.eye(2)[[0, 0, 1]])
     assert ratios[3, 0] > 0 > ratios[3, 1] and (ratios[0] == 0).all()
+
+
+def test_exported_phrase_path_matches_the_network():
+    tf = pytest.importorskip("tensorflow")
+    from bible_verse_classifier.versions_cv import DEFAULTS, PhraseTable, as_text_model, build_network, phrase_weights, predict
+
+    vocab, texts = ["a", "b", "c"], ["a b c", "a b a b", "c c"]
+    p = {**DEFAULTS, "embedding_dim": 4, "filters": 4, "kernels": "1-2", "phrases": 2}
+    X = encode_texts(texts, vocab)
+    table = PhraseTable(X, 2)
+    model = build_network(5, 3, p, n_phrases=len(table))
+    model.phrases = table
+    model.get_layer("phrase_weights").set_weights([np.random.default_rng(0).normal(size=(len(table), 3))])
+    names, weights = phrase_weights(model, vocab)
+    assert names == ["a", "b", "c", "a b"]
+    counts = np.array([[1, 1, 1, 1], [2, 2, 0, 2], [0, 0, 2, 0]])
+    scores = as_text_model(model, vocab, p).predict(tf.constant(texts), verbose=0) + counts @ weights
+    prob = np.exp(scores) / np.exp(scores).sum(axis=1, keepdims=True)
+    np.testing.assert_allclose(predict(model, X, phrases=table), prob, atol=1e-5)
