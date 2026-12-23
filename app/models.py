@@ -243,11 +243,18 @@ class KerasGraphModel(AppModel):
         self.index = {w: i for i, w in enumerate(vocab) if i > 1}  # 0 = padding, 1 = unknown
         self.layers = spec["layers"]
         self.w = {k: v.astype(np.float32) for k, v in weights.items()}
+        # With max pooling, padding beyond the reach of the convolutions repeats the same values, so it can be cut.
+        kinds = {layer["class_name"] for layer in self.layers}
+        reach = sum(self.w[f"{l['name']}/0"].shape[0] for l in self.layers if l["class_name"] == "Conv1D")
+        self.spare_padding = None if "GlobalAveragePooling1D" in kinds else 2 * reach + 1
 
     def vectorize(self, cleaned: Sequence[str]) -> np.ndarray:
-        ids = np.zeros((len(cleaned), self.seq_length), dtype=np.int64)
-        for r, text in enumerate(cleaned):
-            toks = text.split()[: self.seq_length]
+        split = [text.split()[: self.seq_length] for text in cleaned]
+        length = self.seq_length
+        if self.spare_padding is not None:
+            length = min(length, max(map(len, split), default=0) + self.spare_padding)
+        ids = np.zeros((len(split), length), dtype=np.int64)
+        for r, toks in enumerate(split):
             ids[r, : len(toks)] = [self.index.get(t, 1) for t in toks]
         return ids
 

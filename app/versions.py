@@ -1,7 +1,8 @@
 """The Bible versions the app knows how to show.
 
 ``versions.json`` holds one entry per version code: its name, year, color, and
-John 3:16 as sample text. The model decides which of them are in play: every
+John 3:16 as sample text. Entries without a color are samples only (Geneva,
+Douay-Rheims and Tyndale, which are not in the dataset). The model decides which of them are in play: every
 part of the app is built from the ``classes`` listed in ``model/model.json``.
 Listing a version here does not make the model predict it; versions the model
 doesn't know are offered as "never seen" examples under *Try any text*.
@@ -20,8 +21,8 @@ class Version:
     code: str
     name: str
     year: str
-    color: str
     sample: str
+    color: str | None = None
 
     @property
     def title(self) -> str:
@@ -35,7 +36,7 @@ def load_versions(path: Path | str = Path(__file__).parent / "versions.json") ->
 
 def select(registry: dict[str, Version], classes: Sequence[str]) -> list[Version]:
     """The model's versions, in the model's class order."""
-    missing = [c for c in classes if c not in registry]
+    missing = [c for c in classes if c not in registry or registry[c].color is None]
     if missing:
         raise KeyError(f"Add {', '.join(missing)} to app/versions.json: the model predicts them but the app can't show them")
     return [registry[c] for c in classes]

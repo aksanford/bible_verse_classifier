@@ -34,28 +34,47 @@ CODES = model.classes
 REGISTRY = load_versions()
 VERSIONS = {v.code: v for v in select(REGISTRY, CODES)}
 TWO = len(CODES) == 2
-FULL_MODEL = "final model" if model.display.get("status") == "final" else "stand-in model"
-P_COLS, CV_COLS = [f"p_{c}" for c in CODES], [f"cv_{c}" for c in CODES]
+AS_CARDS = len(CODES) <= 3  # side-by-side cards; more versions get a list with one detail view
+STATUS = model.display.get("status", "preview")  # preview (a stand-in), candidate (tuned, not yet chosen) or final
+SEALED = model.spec.get("test_sealed", True)
+FULL_MODEL = {"final": "final model", "candidate": "full model"}.get(STATUS, "stand-in model")
+P_COLS = [f"p_{c}" for c in CODES]
 
+# One row per verse and version. The p_ columns are held-out predictions: from cross-validation, or from
+# the final model for test verses once the test set is open. They are empty where there is none.
 verses = pd.read_csv(BUNDLE / "data" / "verses.csv.gz", keep_default_na=False, na_values=[""])
 verses["same_as"] = verses["same_as"].fillna("")  # other versions with the same words, e.g. "ASV WBT"
 
+_p = verses[P_COLS].to_numpy(dtype=float)
+_scored = ~np.isnan(_p[:, 0])
+_truth = pd.Categorical(verses["version"], categories=CODES).codes
+_guess = np.where(_scored, np.nan_to_num(_p).argmax(axis=1), -1)
+_shared = (verses["same_as"] != "").to_numpy()
 
-def find_misses() -> list[int]:
-    """Verses with a wrong held-out prediction: from cross-validation, or the final model on test verses.
+
+def find_misses() -> list[tuple[int, str]]:
+    """(id, version) of every wrong held-out prediction.
 
     Taking a version for another one with the same words is not counted: no model could do better.
     """
-    wrong = pd.Series(False, index=verses.index)
-    for cols, rows in ((CV_COLS, verses[CV_COLS[0]].notna()), (P_COLS, verses["split"].eq("test") & verses[P_COLS[0]].notna())):
-        if rows.any():
-            guess = verses.loc[rows, cols].idxmax(axis=1).str.split("_").str[1]
-            wrong[rows] = [g != v and g not in s.split()
-                           for g, v, s in zip(guess, verses.loc[rows, "version"], verses.loc[rows, "same_as"])]
-    return verses.loc[wrong, "id"].drop_duplicates().tolist()
+    wrong = verses.loc[_scored & (_guess != _truth), ["id", "version", "same_as"]].assign(
+        guess=[CODES[g] for g in _guess[_scored & (_guess != _truth)]]
+    )
+    return [(i, v) for i, v, same, g in wrong.itertuples(index=False) if g not in same.split()]
+
+
+def confusion(unique_only: bool) -> np.ndarray:
+    """(true version, predicted version) counts of the cross-validated predictions."""
+    rows = _scored & (verses["split"] != "test").to_numpy()
+    if unique_only:
+        rows &= ~_shared
+    counts = np.zeros((len(CODES), len(CODES)), dtype=int)
+    np.add.at(counts, (_truth[rows], _guess[rows]), 1)
+    return counts
 
 
 MISSES = find_misses()
+CONFUSION = {unique: confusion(unique) for unique in (True, False)}
 
 BOOKS = [
     "Genesis", "Exodus", "Leviticus", "Numbers", "Deuteronomy", "Joshua", "Judges", "Ruth",
@@ -118,12 +137,19 @@ def prob_bar(p: np.ndarray) -> ui.Tag:
     return ui.div(*cells, class_="prob-rows")
 
 
+def outcome(label: str, truth: str, same_as: Sequence[str]) -> tuple[str, str]:
+    if label == truth:
+        return "ok", "✓"
+    return ("same", "=") if label in same_as else ("bad", "✗")
+
+
 def verdict(p: np.ndarray, truth: str | None = None, same_as: Sequence[str] = ()) -> ui.Tag:
     label = CODES[int(p.argmax())]
     parts = [tag(label), ui.span(f"{pct(p.max())} confident", class_="conf")]
     if truth is not None:
-        text, kind = ("✓ correct", "ok") if label == truth else ("= same wording", "same") if label in same_as else ("✗ wrong", "bad")
-        parts.append(ui.span(text, class_=f"outcome {kind}"))
+        kind, mark = outcome(label, truth, same_as)
+        text = {"ok": "correct", "same": "same wording", "bad": "wrong"}[kind]
+        parts.append(ui.span(f"{mark} {text}", class_=f"outcome {kind}"))
     return ui.div(*parts, class_="verdict")
 
 
@@ -157,55 +183,77 @@ def shading_key() -> ui.Tag:
     )
 
 
-def verse_card(row: pd.Series) -> ui.Tag:
-    same_as = row["same_as"].split()
-    p, cv = row[P_COLS].to_numpy(dtype=float), row[CV_COLS].to_numpy(dtype=float)
-    head = ui.div(
-        tag(row["version"]),
-        ui.span(VERSIONS[row["version"]].title, class_="edition"),
-        class_="card-head",
-    )
-    text = [ui.p(row["display"], class_="scripture")]
+def held_out(row: pd.Series) -> np.ndarray | None:
+    p = row[P_COLS].to_numpy(dtype=float)
+    return None if np.isnan(p[0]) else p
+
+
+def verse_card(row: pd.Series, with_text: bool = True) -> ui.Tag:
+    """The prediction for one version of a verse, and what each word contributes to it."""
+    same_as, p = row["same_as"].split(), held_out(row)
+    parts = [ui.div(tag(row["version"]), ui.span(VERSIONS[row["version"]].title, class_="edition"), class_="card-head")]
+    if with_text:
+        parts.append(ui.p(row["display"], class_="scripture"))
     if same_as:
-        text.append(ui.p(f"Word for word the same as {join_words(same_as, 'and')} once cleaned, so no model could "
-                         "tell them apart here.", class_="note same"))
-    if np.isnan(p[0]):
-        return ui.div(
-            head,
-            *text,
-            ui.p("This verse is in the sealed test set, so the model's view of it stays hidden until the "
-                 "final evaluation.", class_="sealed"),
-            class_="vcard",
-        )
-    if not np.isnan(cv[0]):
-        headline = [
-            ui.p("Held-out prediction", class_="eyebrow",
-                 title="From the cross-validation model that never saw this verse"),
-            verdict(cv, row["version"], same_as),
-            prob_bar(cv),
-            ui.p(f"The {FULL_MODEL}, which was trained on this verse, gives {CODES[int(p.argmax())]} {pct(p.max())}.", class_="note"),
-        ]
+        parts.append(ui.p(f"Word for word the same as {join_words(same_as, 'and')} once cleaned, so no model could "
+                          "tell them apart here.", class_="note same"))
+    if row["split"] == "test" and SEALED:
+        parts.append(ui.p("This verse is in the sealed test set, so the model's view of it stays hidden until the "
+                          "final evaluation.", class_="sealed"))
+        return ui.div(*parts, class_="vcard")
+
+    ex = model.explain(row["display"])
+    full = f"gives {ex.label} {pct(ex.confidence)}"
+    if p is None:
+        parts += [ui.p("Prediction (the model was trained on this verse)", class_="eyebrow"),
+                  verdict(ex.p, row["version"], same_as), prob_bar(ex.p)]
     elif row["split"] == "test":
-        headline = [
-            ui.p("Test-set prediction", class_="eyebrow", title=f"The {FULL_MODEL} never saw this verse in training"),
-            verdict(p, row["version"], same_as),
-            prob_bar(p),
-            ui.p(f"This verse was held out as a test verse, so the {FULL_MODEL} never trained on it.", class_="note"),
-        ]
+        parts += [ui.p("Test-set prediction", class_="eyebrow"), verdict(p, row["version"], same_as), prob_bar(p),
+                  ui.p(f"This verse was held out as a test verse, so the {FULL_MODEL} never trained on it.", class_="note")]
     else:
-        headline = [
-            ui.p("Prediction (the model was trained on this verse)", class_="eyebrow"),
-            verdict(p, row["version"], same_as),
-            prob_bar(p),
+        parts += [ui.p("Held-out prediction", class_="eyebrow",
+                       title="From the cross-validation model that never saw this verse"),
+                  verdict(p, row["version"], same_as), prob_bar(p),
+                  ui.p(f"The {FULL_MODEL}, which was trained on this verse, {full}.", class_="note")]
+    return ui.div(*parts, ui.p(f"Word influence, {FULL_MODEL}", class_="eyebrow"), word_view(ex), class_="vcard")
+
+
+def verse_row(row: pd.Series) -> ui.Tag:
+    """One line of the version list: the text, and the held-out prediction in short."""
+    p = held_out(row)
+    if p is None:
+        result = ui.span("sealed" if row["split"] == "test" else "", class_="short")
+    else:
+        label = CODES[int(p.argmax())]
+        kind, mark = outcome(label, row["version"], row["same_as"].split())
+        result = ui.span(ui.span(f"{mark} {label}", class_=f"outcome {kind}"), f" {pct(p.max())}", class_="short",
+                         title="Held-out prediction")
+    return ui.span(tag(row["version"]), ui.span(row["display"], class_="scripture"), result, class_="vrow")
+
+
+def results_table(unique_only: bool) -> ui.Tag:
+    """Confusion matrix of the cross-validated predictions, one row per true version."""
+    counts = CONFUSION[unique_only]
+    totals = counts.sum(axis=1)
+    share = counts / np.maximum(totals, 1)[:, None]
+    head = ui.tags.tr(ui.tags.th("True version"), *[ui.tags.th(c, title=VERSIONS[c].title) for c in CODES],
+                      ui.tags.th("Verses"))
+    rows = []
+    for i, code in enumerate(CODES):
+        cells = [
+            ui.tags.td(f"{100 * share[i, j]:.0f}%" if share[i, j] >= 0.005 else ("<1%" if counts[i, j] else "–"),
+                       class_="cell" + (" hit" if i == j else ""), data_version=code,
+                       style=f"--a: {0.75 * share[i, j]:.3f}",
+                       title=f"{counts[i, j]:,} of {totals[i]:,} {code} verses were taken for {CODES[j]}")
+            for j in range(len(CODES))
         ]
-    return ui.div(
-        head,
-        *text,
-        *headline,
-        ui.p(f"Word influence, {FULL_MODEL}", class_="eyebrow"),
-        word_view(model.explain(row["display"])),
-        class_="vcard",
-    )
+        rows.append(ui.tags.tr(ui.tags.th(tag(code), ui.span(VERSIONS[code].name, class_="edition"), scope="row"),
+                               *cells, ui.tags.td(f"{totals[i]:,}", class_="total")))
+    return ui.div(ui.tags.table(ui.tags.thead(head), ui.tags.tbody(*rows), class_="confusion"), class_="scroll")
+
+
+def accuracy(counts: np.ndarray) -> float:
+    return counts.trace() / max(counts.sum(), 1)
 
 
 # --------------------------------------------------------------------------- #
@@ -214,15 +262,16 @@ def verse_card(row: pd.Series) -> ui.Tag:
 metrics = model.spec.get("metrics") or []
 model_line = [ui.span("Model", class_="eyebrow inline"), ui.span(model.name, class_="model-name")]
 model_line += [ui.span(f"{100 * m['value']:.1f}% {m['label']}") for m in metrics]
-if model.display.get("status") != "final":
-    model_line.append(ui.span("preview", class_="pill", title="A stand-in until the final model is chosen"))
-banner = [] if model.display.get("status") == "final" else [
-    ui.div("Preview: the model behind this page is a stand-in, so its predictions and scores are only placeholders.",
-           class_="banner")
-]
+NOTICES = {
+    "preview": "Preview: the model behind this page is a stand-in, so its predictions and scores are only placeholders.",
+    "candidate": "Work in progress: this model is still being tuned, and it has not been scored on the test set.",
+}
+if STATUS != "final":
+    model_line.append(ui.span("preview" if STATUS == "preview" else "in progress", class_="pill"))
+banner = [ui.div(NOTICES[STATUS], class_="banner")] if STATUS in NOTICES else []
 NUMBER_WORDS = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine"}
 version_list = join_words(
-    [f"{'' if chr(39) + 's ' in v.name else 'the '}{v.name} ({v.year})" for v in VERSIONS.values()], "or"
+    [f"{'' if chr(39) + 's ' in v.name else 'the '}{v.name} ({v.code}, {v.year})" for v in VERSIONS.values()], "or"
 )
 
 masthead = ui.div(
@@ -254,7 +303,8 @@ explore = ui.nav_panel(
         class_="controls",
     ),
     ui.output_ui("verse_heading"),
-    ui.output_ui("verse_cards"),
+    ui.output_ui("verse_cards") if AS_CARDS
+    else ui.div(ui.output_ui("verse_cards"), ui.output_ui("verse_detail"), class_="list-detail"),
     shading_key(),
 )
 
@@ -277,15 +327,27 @@ own_text = ui.nav_panel(
 )
 
 
+results = ui.nav_panel(
+    "Results",
+    ui.output_ui("results_summary"),
+    ui.input_switch("unique_only", "Leave out verses that read the same in two or more versions", True, width="auto")
+    if _shared.any() else None,
+    ui.output_ui("results_matrix"),
+    ui.p("Each row shows what the verses of one version were taken for. The outlined cells are correct. Every "
+         "prediction comes from a cross-validation model that never saw the verse, so these figures can differ "
+         "slightly from the score at the top, which averages separate runs.", class_="note"),
+)
+
+
 def about_panel() -> ui.Tag:
     score = "; ".join(f"**{100 * m['value']:.1f} %** {m['label']}" for m in metrics) or "no score reported yet"
     sealed = (
         "The test set is sealed until the final model is chosen, so the app reports no test results and "
         "leaves test verses unscored."
-        if model.spec.get("test_sealed", True)
+        if SEALED
         else "The test set has been opened, so test verses show the final model's predictions."
     )
-    test_note = "" if model.spec.get("test_sealed", True) else f" Test verses are scored by the {FULL_MODEL}."
+    test_note = "" if SEALED else f" Test verses are scored by the {FULL_MODEL}."
     left_out = (
         "Verses that read the same in both translations are left out, since nothing could tell them apart."
         if TWO
@@ -333,6 +395,14 @@ def version_colors() -> str:
 footer_note = f"The {join_words(CODES, 'and')} texts are in the public domain"
 footer_note += " (the KJV is under Crown copyright in the UK)." if "KJV" in CODES else "."
 
+# On a phone the details sit below the list, so bring them into view after a pick.
+SCROLL_TO_DETAIL = """
+document.addEventListener("change", e => {
+  if (e.target.name === "pick" && window.innerWidth <= 640)
+    setTimeout(() => document.getElementById("verse_detail").scrollIntoView({behavior: "smooth", block: "start"}), 300);
+});
+"""
+
 app_ui = ui.page_fixed(
     ui.head_content(
         ui.tags.link(rel="preconnect", href="https://fonts.gstatic.com", crossorigin=""),
@@ -342,10 +412,12 @@ app_ui = ui.page_fixed(
             "0,8..60,600;1,8..60,400&family=Inter:wght@400;500;600&display=swap",
         ),
         ui.tags.style((HERE / "style.css").read_text(encoding="utf-8") + version_colors()),
+        ui.tags.script(SCROLL_TO_DETAIL),
         ui.tags.meta(name="description", content=f"An interactive Bible version classifier: {join_words(CODES, 'or')}?"),
     ),
     masthead,
-    ui.navset_underline(explore, own_text, ui.nav_panel("About", about_panel()), id="tabs"),
+    ui.navset_underline(explore, own_text, *([results] if CONFUSION[False].any() else []),
+                        ui.nav_panel("About", about_panel()), id="tabs"),
     ui.div(
         ui.a("Source on GitHub", href=REPO_URL, target="_blank"),
         ui.span(footer_note),
@@ -361,6 +433,7 @@ app_ui = ui.page_fixed(
 def server(input, output, session):
     # Chapter/verse to select once the dependent menus refresh; opens on Psalm 23:1.
     pending: dict[str, str] = {"chapter": "23", "verse": "1"}
+    shown: dict[str, str] = {"version": CODES[0]}  # the version open in the detail view
     filled: dict[str, tuple[str, str] | None] = {"verses_for": None}
 
     def go_to(verse_id: int) -> None:
@@ -407,7 +480,8 @@ def server(input, output, session):
         @reactive.effect
         @reactive.event(input.miss)
         def _():
-            go_to(random.choice(MISSES))
+            verse_id, shown["version"] = random.choice(MISSES)
+            go_to(verse_id)
 
     @reactive.calc
     def current() -> pd.DataFrame:
@@ -433,11 +507,40 @@ def server(input, output, session):
         if rows.empty:
             return ui.div()
         by_version = {r["version"]: r for _, r in rows.iterrows()}
-        cards = [verse_card(by_version[c]) for c in CODES if c in by_version]
         absent = [c for c in CODES if c not in by_version]
         note = [ui.p(f"No matching verse in {join_words(absent, 'or')}.", class_="note")] if absent else []
-        cols = 2 if len(CODES) in (2, 4) else 3
-        return ui.div(ui.div(*cards, class_="verse-grid", style=f"--cols: {cols}"), *note)
+        present = [c for c in CODES if c in by_version]
+        if AS_CARDS:
+            return ui.div(ui.div(*[verse_card(by_version[c]) for c in present], class_="two-col"), *note)
+        pick = shown["version"] if shown["version"] in present else present[0]
+        return ui.div(ui.input_radio_buttons("pick", "Pick a version to see why", selected=pick, width="100%",
+                                             choices={c: verse_row(by_version[c]) for c in present}), *note)
+
+    @reactive.effect
+    @reactive.event(input.pick)
+    def _():
+        shown["version"] = input.pick()
+
+    @render.ui
+    def verse_detail():
+        rows = current()
+        row = rows[rows["version"] == input.pick()]
+        return ui.div() if AS_CARDS or row.empty else verse_card(row.iloc[0], with_text=False)
+
+    @render.ui
+    def results_summary():
+        unique, everything = accuracy(CONFUSION[True]), accuracy(CONFUSION[False])
+        boxes = [(unique if _shared.any() else everything, "of held-out verses identified correctly"
+                  + (", leaving out shared wording" if _shared.any() else ""))]
+        if _shared.any():
+            boxes.append((everything, "counting every verse, also those that read the same in two or more versions"))
+        boxes.append((1 / len(CODES), "expected from guessing at random"))
+        return ui.div(*[ui.div(ui.div(f"{100 * v:.1f}%", class_="figure"), ui.div(label, class_="note"), class_="stat")
+                        for v, label in boxes], class_="stats")
+
+    @render.ui
+    def results_matrix():
+        return results_table(bool(input.unique_only()) if _shared.any() else False)
 
     for i, (_, _, text) in enumerate(EXAMPLES):
         def make(i=i, text=text):

@@ -131,7 +131,8 @@ def test_same_wording():
 
 def test_version_registry():
     registry = load_versions()
-    assert len({v.color for v in registry.values()}) == len(registry)
+    colors = [v.color for v in registry.values() if v.color]
+    assert len(set(colors)) == len(colors) >= 7
     assert [v.code for v in select(registry, ["WEB", "KJV"])] == ["WEB", "KJV"]
     with pytest.raises(KeyError, match="NIV"):
         select(registry, ["KJV", "NIV"])
@@ -164,18 +165,20 @@ def test_app_adapts_to_three_versions(monkeypatch, tmp_path):
     rows = [
         # held-out prediction right, wrong, and a sealed test verse
         dict(id=19023001, book=19, chapter=23, verse=1, version="KJV", split="train", display="The LORD is my shepherd;",
-             same_as="", p_KJV=.8, p_WEB=.1, p_BBE=.1, cv_KJV=.7, cv_WEB=.2, cv_BBE=.1),
+             fold=1, p_KJV=.7, p_WEB=.2, p_BBE=.1),
         dict(id=19023002, book=19, chapter=23, verse=2, version="BBE", split="val", display="He makes a resting-place",
-             p_KJV=.1, p_WEB=.2, p_BBE=.7, cv_KJV=.2, cv_WEB=.5, cv_BBE=.3),
+             fold=1, p_KJV=.2, p_WEB=.5, p_BBE=.3),
         # taken for KJV, which has the same words: not a miss
         dict(id=19023004, book=19, chapter=23, verse=4, version="WEB", split="val", display="Selah.",
-             same_as="KJV", p_KJV=.6, p_WEB=.4, p_BBE=0, cv_KJV=.6, cv_WEB=.4, cv_BBE=0),
+             fold=1, same_as="KJV", p_KJV=.6, p_WEB=.4, p_BBE=0),
         dict(id=19023003, book=19, chapter=23, verse=3, version="WEB", split="test", display="He restores my soul."),
     ]
     pd.DataFrame(rows).to_csv(tmp_path / "data" / "verses.csv.gz", index=False)
     module, page = _load_app(monkeypatch, tmp_path)
     assert "which of three" in page and "stand-in" in page
-    assert module.MISSES == [19023002]
+    assert module.MISSES == [(19023002, "BBE")]
+    assert module.CONFUSION[False].tolist() == [[1, 0, 0], [1, 0, 0], [0, 1, 0]]
+    assert module.CONFUSION[True].sum() == 2
     assert "BBE" not in [code for code, *_ in module.EXAMPLES]  # a known version is no "never seen" example
     cards = [str(module.verse_card(row)) for _, row in module.verses.iterrows()]
     assert "✓ correct" in cards[0] and "✗ wrong" in cards[1] and "same wording" in cards[2] and "sealed" in cards[3]
@@ -186,7 +189,8 @@ def test_bundled_verse_table_matches_bundled_model():
     verses = pd.read_csv(ROOT / "app" / "data" / "verses.csv.gz", keep_default_na=False, na_values=[""])
     spec = json.loads((ROOT / "app" / "model" / "model.json").read_text())
     if spec["test_sealed"]:
-        assert verses.loc[verses["split"] == "test", [c for c in verses if c.startswith(("p_", "cv_"))]].isna().all().all()
-    sample = verses[verses["split"] != "test"].sample(300, random_state=0)
+        assert verses.loc[verses["split"] == "test", [c for c in verses if c.startswith("p_")]].isna().all().all()
+        pytest.skip("test verses are unscored")
+    sample = verses[verses["split"] == "test"].sample(300, random_state=0)
     p = load_model(ROOT / "app" / "model").probs([clean(t) for t in sample["display"]])
     assert np.abs(p - sample[[f"p_{c}" for c in spec["classes"]]].to_numpy()).max() < 1e-4

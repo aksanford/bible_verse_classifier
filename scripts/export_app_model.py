@@ -5,12 +5,12 @@ TensorFlow. This script writes the model in the app's own format
 (``app/model/model.json`` + weights + vocabulary, read by ``app/models.py``),
 checks that the app's NumPy runtime reproduces the original model on every
 verse, and writes ``app/data/verses.csv.gz`` with each verse's display text
-and the model's probability for every version (``p_<version>``).
+and held-out probabilities for every version (``p_<version>``).
 
 While the test set is sealed (the default), test verses are listed with their
 text only: nothing is scored on them. Pass ``--unseal-test`` only once the
 final model has been evaluated. For train/validation verses the table also
-holds held-out predictions (``cv_<version>``) from 5-fold cross-validation: fitted
+holds held-out predictions from 5-fold cross-validation: fitted
 here for NB-SVM, or read from the CV experiment's out-of-fold file (``--oof``)
 for a Keras model.
 
@@ -70,10 +70,12 @@ def fit_nbsvm(train: pd.DataFrame, versions: list[str], alpha: float, C: float, 
     there is one classifier per version against all the others, each with its
     own log-count ratios. Returns (vectorizer, coef, intercept, predict), with
     one column of ``coef`` per classifier, on the unscaled binary features.
+    Wording that occurs in more than one version is left out of the training data.
     """
     from sklearn.feature_extraction.text import CountVectorizer
     from sklearn.linear_model import LogisticRegression
 
+    train = train[train.groupby("text")["version"].transform("nunique") == 1]
     vec = CountVectorizer(ngram_range=(1, ngram_max), min_df=min_df, binary=True)
     X = vec.fit_transform(train["text"])
     fitted = []
@@ -261,8 +263,8 @@ def display_texts(raw_dir: Path, verses: pd.DataFrame) -> pd.Series:
 
 
 def held_out_predictions(args, versions: list[str], splits) -> pd.DataFrame | None:
-    """``id, version, fold, cv_<version>...`` for the train/val verses, or None if unavailable."""
-    cols = [f"cv_{v}" for v in versions]
+    """``id, version, fold, p_<version>...`` for the train/val verses, or None if unavailable."""
+    cols = [f"p_{v}" for v in versions]
     if args.kind == "nbsvm":
         if "fold" in splits["train"]:
             pool = pd.concat([splits["train"], splits["val"]], ignore_index=True)
@@ -282,7 +284,7 @@ def held_out_predictions(args, versions: list[str], splits) -> pd.DataFrame | No
     if len(versions) == 2 and f"p_{versions[1]}" not in oof:  # two-version files only hold P(first version)
         oof[f"p_{versions[1]}"] = 1 - oof[f"p_{versions[0]}"]
     return oof.groupby(["id", "version"], as_index=False).agg(
-        fold=("fold", "first"), **{c: (f"p_{v}", "mean") for c, v in zip(cols, versions)}
+        fold=("fold", "first"), **{c: (c, "mean") for c in cols}
     )
 
 
@@ -292,9 +294,9 @@ def same_wording(verses: pd.DataFrame) -> pd.Series:
     return pd.Series([" ".join(c for c in cs.split() if c != v) for cs, v in zip(codes, verses["version"])], index=verses.index)
 
 
-def accuracy(table: pd.DataFrame, prefix: str, versions: list[str]) -> pd.Series:
+def accuracy(table: pd.DataFrame, versions: list[str]) -> pd.Series:
     """Per row: is the most likely version the true one?"""
-    guess = table[[f"{prefix}_{v}" for v in versions]].to_numpy(dtype=float).argmax(axis=1)
+    guess = table[[f"p_{v}" for v in versions]].to_numpy(dtype=float).argmax(axis=1)
     return pd.Series(np.asarray(versions)[guess] == table["version"].to_numpy(), index=table.index)
 
 
@@ -307,7 +309,8 @@ def main() -> None:
     parser.add_argument("--summary", help="one-paragraph description shown in the app")
     parser.add_argument("--metric", nargs=2, action="append", metavar=("LABEL", "VALUE"),
                         help='repeatable, e.g. --metric "test accuracy" 0.938; the first is shown in the header')
-    parser.add_argument("--status", choices=["preview", "final"], default="preview")
+    parser.add_argument("--status", choices=["preview", "candidate", "final"], default="preview",
+                        help="preview: a stand-in; candidate: tuned, but not the chosen model yet")
     parser.add_argument("--unseal-test", action="store_true", help="include test verses (only after the final evaluation)")
     sub = parser.add_subparsers(dest="kind", required=True)
     nb = sub.add_parser("nbsvm", help="fit NB-SVM on train + validation and export it")
@@ -358,43 +361,50 @@ def main() -> None:
 
     # 2. The app runtime == the original model.
     app_model = load_model(model_dir)
-    p_cols, cv_cols = [f"p_{v}" for v in versions], [f"cv_{v}" for v in versions]
     p_app = app_model.probs(list(verses.loc[scored, "text"]))
     diff = np.abs(p_app - original(list(verses.loc[scored, "text"]))).max()
     assert diff < 1e-4, f"app runtime differs from the original model by {diff}"
     print(f"App runtime matches the original model (max |dP| = {diff:.1e})")
-    verses[p_cols] = np.nan
-    verses.loc[scored, p_cols] = p_app
+    p_cols = [f"p_{v}" for v in versions]
+    own = verses.loc[scored, ["split", "version"]].join(pd.DataFrame(p_app, columns=p_cols, index=verses.index[scored]))
+    fit = own[own["split"] != "test"]
+    print(f"Accuracy on the verses it was trained on: {accuracy(fit, versions).mean():.4f}")
 
     # 3. Held-out predictions: for each train/val verse, the probabilities from
     #    the cross-validation model that did not see it.
+    verses["same_as"] = same_wording(verses)
     verses = verses.drop(columns="fold", errors="ignore")
     oof = held_out_predictions(args, versions, splits)
     if oof is not None:
         verses = verses.merge(oof, on=["id", "version"], how="left", validate="1:1")
-        pool = verses[verses[cv_cols[0]].notna()]
-        fold_acc = accuracy(pool, "cv", versions).groupby(pool["fold"]).mean()
-        print(f"Held-out (5-fold CV) accuracy: {fold_acc.mean():.4f} (folds {', '.join(f'{a:.4f}' for a in fold_acc)})")
+        pool = verses[verses[p_cols[0]].notna()]
+        ok = accuracy(pool, versions)
+        fold_acc = ok.groupby(pool["fold"]).mean()
+        print(f"Held-out (5-fold CV) accuracy: {fold_acc.mean():.4f} (folds {', '.join(f'{a:.4f}' for a in fold_acc)}); "
+              f"{ok[pool['same_as'] == ''].mean():.4f} without wording shared between versions")
         if not args.metric:
+            unique = float(ok[pool["same_as"] == ""].mean())
             spec["metrics"] = [{"label": "5-fold cross-validated accuracy", "value": float(fold_acc.mean())}]
+            if len(versions) > 2:
+                spec["metrics"].insert(0, {"label": "cross-validated accuracy on verses with unique wording", "value": unique})
+                spec["metrics"][1]["label"] = "on all verses"
             (model_dir / "model.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
     else:
-        verses[cv_cols + ["fold"]] = np.nan
-    verses["same_as"] = same_wording(verses)
-    verses[p_cols + cv_cols] = verses[p_cols + cv_cols].astype(float).round(4)
+        verses[p_cols + ["fold"]] = np.nan
+
+    # 4. Test verses, once the test set is open: the final model never saw them.
+    if args.unseal_test:
+        test = own[own["split"] == "test"]
+        verses.loc[test.index, p_cols] = test[p_cols]
+        print(f"Test accuracy of the exported model: {accuracy(test, versions).mean():.4f}")
+    verses[p_cols] = verses[p_cols].astype(float).round(4)
     table = verses[
-        ["id", "book", "chapter", "verse", "version", "split", "fold", *p_cols, *cv_cols, "same_as", "display"]
+        ["id", "book", "chapter", "verse", "version", "split", "fold", *p_cols, "same_as", "display"]
     ].sort_values(["id", "version"])
     table["fold"] = table["fold"].astype("Int64")
     (args.out_dir / "data").mkdir(exist_ok=True)
     table.to_csv(args.out_dir / "data" / "verses.csv.gz", index=False, compression={"method": "gzip", "mtime": 0})
-    fit = table[table["split"] != "test"]
-    acc = accuracy(fit, "p", versions).mean()
-    sealed = "" if args.unseal_test else " (test verses listed without predictions)"
-    print(f"Wrote {len(table):,} verses{sealed}; accuracy on the verses it was trained on {acc:.4f}")
-    if args.unseal_test:
-        t = table[table["split"] == "test"]
-        print(f"Test accuracy of the exported model: {accuracy(t, 'p', versions).mean():.4f}")
+    print(f"Wrote {len(table):,} verses" + ("" if args.unseal_test else " (test verses listed without predictions)"))
 
 
 if __name__ == "__main__":

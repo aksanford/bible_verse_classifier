@@ -40,5 +40,20 @@
     "year": "1833",
     "color": "#9a59be",
     "sample": "For God so loved the world, that he gave his only-begotten Son, that whoever believeth in him, should not perish, but have everlasting life."
+  },
+  "Douay": {
+    "name": "Douay-Rheims Bible",
+    "year": "1752",
+    "sample": "For God so loved the world, as to give his only begotten Son: that whosoever believeth in him may not perish, but may have life everlasting."
+  },
+  "Geneva": {
+    "name": "Geneva Bible",
+    "year": "1599",
+    "sample": "For God so loued the worlde, that hee hath giuen his onely begotten Sonne, that whosoeuer beleeueth in him, should not perish, but haue euerlasting life."
+  },
+  "Tyndale": {
+    "name": "Tyndale Bible",
+    "year": "1526",
+    "sample": "For God so loveth the worlde that he hath geven his only sonne that none that beleve in him shuld perisshe: but shuld have everlastinge lyfe."
   }
 }
