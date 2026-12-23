@@ -133,8 +133,8 @@ textarea.form-control { font-family: var(--serif); font-size: 1.08rem; line-heig
   .masthead h1 { font-size: 1.9rem; }
   .buttons { margin-left: 0; width: 100%; }
   #book { min-width: 100%; }
-  .nav-underline { gap: 1rem; }
-  .nav-underline .nav-link { font-size: .9rem; padding-left: 0; padding-right: 0; }
+  .nav-underline { gap: .5rem; justify-content: space-between; flex-wrap: nowrap; }
+  .nav-underline .nav-link { font-size: .84rem; padding-left: 0; padding-right: 0; white-space: nowrap; }
   .list-detail { grid-template-columns: minmax(0, 1fr); }
   .vrow { grid-template-columns: 2.9rem minmax(0, 1fr); }
   .vrow .short { grid-column: 2; text-align: left; }
