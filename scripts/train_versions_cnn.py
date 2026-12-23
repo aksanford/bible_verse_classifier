@@ -33,8 +33,10 @@ def main() -> None:
     parser.add_argument("--data-dir", type=Path, default=config.PROCESSED_DIR)
     parser.add_argument("--out-dir", type=Path, default=config.MODELS_DIR / "versions_cnn")
     parser.add_argument("--seed", type=int, default=config.BEST_SEED)
+    parser.add_argument("--threads", type=int, default=0, help="TensorFlow threads; 0 uses every core")
     args = parser.parse_args()
 
+    tf.config.threading.set_intra_op_parallelism_threads(args.threads)
     results = pd.read_csv(args.tuning_dir / "results.csv", dtype={"config": str})
     results = results[results["config"] == args.config_id]
     settings = json.loads(results["settings"].iloc[0])
