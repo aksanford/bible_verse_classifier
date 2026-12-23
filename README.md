@@ -261,12 +261,13 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[analysis,dev]"
 ```
 
-1. **Get the data.** Download `t_kjv.csv`, `t_web.csv`, `t_bbe.csv`, `t_wbt.csv`, `t_asv.csv` and `t_ylt.csv` from the [Kaggle dataset](https://www.kaggle.com/datasets/oswinrh/bible) into `data/raw/`.
+1. **Get the data.** Download `t_kjv.csv`, `t_web.csv`, `t_bbe.csv`, `t_wbt.csv`, `t_asv.csv` and `t_ylt.csv` from the [Kaggle dataset](https://www.kaggle.com/datasets/oswinrh/bible) into `data/raw/`. Also copy `t_dby.csv` and `t_ylt.csv` from the archive's `bible_databases-master/` folder into `data/raw/bible_databases-master/` (the top-level copies of these two have verses damaged by spreadsheet software).
 2. **Clean and split (R).** You need R with the `tidyverse` (dplyr ≥ 1.1), `rsample` and `here` packages, plus Quarto.
    ```bash
    quarto render r/bible_clean.qmd
    ```
    This writes `d_bibles.csv`, `d_trn.csv`, `d_val.csv`, `d_test.csv`, `folds.csv`, `bbe_cln.csv` and `wbt_cln.csv` to `data/processed/`, plus `asv_cln.csv` and `ylt_cln.csv` (extra unlabelled text for training word vectors). The split uses a fixed seed (7392) and the folds another (2412). The revised cleaning changes the split, so to reproduce the paper's exact data use the script at commit `c2f7af8`.
+   It also writes all seven versions (KJV, WEB, ASV, BBE, DBY, WBT, YLT) aligned to the KJV verse ids, for future work: `all_versions.csv` (one row per verse and version) and `all_versions_wide.csv` (one row per verse, one column per version). Both carry the existing `split` and `fold` of each verse, so a verse in the test set stays a test verse in every version. Text is empty where a version has no matching verse. The Darby (DBY) source file contains a different, modern translation for the whole book of Judges, so DBY has no Judges.
    To also write the case-preserving variant to `data/processed_case/`, run `quarto render r/bible_clean.qmd -P keep_case:true`.
 3. **Compare models by cross-validation (Python).**
    ```bash
