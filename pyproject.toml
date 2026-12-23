@@ -24,6 +24,7 @@ dependencies = [
 analysis = ["umap-learn", "jupyter"]
 embeddings = ["gensim"]
 transformers = ["torch", "transformers", "datasets", "accelerate"]
+tuning = ["optuna"]
 dev = ["pytest"]
 
 [tool.setuptools.packages.find]
