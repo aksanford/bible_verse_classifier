@@ -32,23 +32,24 @@ import pandas as pd
 from bible_verse_classifier import config
 from bible_verse_classifier.versions_cv import DEFAULTS, VERSIONS
 
+# Narrowed after a first round of single comparisons on fold 1: without word dropout every network
+# overfitted by epoch 3, average pooling alone was weak, and wider embeddings needed more dropout.
 SPACE = {
-    "embedding_dim": [64, 128, 192],
-    "filters": [128, 256, 384],
-    "kernels": ["1-2-3", "2-3", "1-3", "3-5", "1-2-3-4", "1-3-5", "2-3-4-5"],
-    "pooling": ["max", "avg", "both"],
+    "embedding_dim": [128, 256, 384],
+    "filters": [128, 256],
+    "kernels": ["1-2-3", "2-3", "1-2", "1-2-3-4", "1-2-3-5"],
+    "pooling": ["max", "both"],
     "skip": [0, 1],
-    "dense_units": [0, 64, 128, 256],
-    "dropout": [0.2, 0.3, 0.4, 0.5, 0.6],
-    "spatial_dropout": [0.0, 0.1, 0.2, 0.3],
-    "word_dropout": [0.0, 0.1, 0.2],
-    "context": [0, 1],
-    "learning_rate": (3e-4, 3e-3),
+    "dense_units": [64, 128, 256],
+    "dropout": [0.3, 0.4, 0.5, 0.6, 0.7],
+    "spatial_dropout": [0.2, 0.3, 0.4, 0.5],
+    "word_dropout": [0.1, 0.2, 0.3, 0.4],
+    "learning_rate": (5e-4, 4e-3),
     "batch_size": [64, 128, 256],
     "by_verse": [0, 1],
     "min_count": [1, 2],
     "label_smoothing": [0.0, 0.05],
-    "decay_epochs": [0, 4, 6, 8],
+    "decay_epochs": [6, 8, 10, 12],
 }
 
 
@@ -181,8 +182,6 @@ def prepare_study(args: argparse.Namespace) -> None:
     study = open_study(args)
     for t in study.get_trials(deepcopy=False, states=[optuna.trial.TrialState.RUNNING]):
         study._storage.set_trial_state_values(t._trial_id, optuna.trial.TrialState.FAIL)
-    if not study.trials:
-        study.enqueue_trial(DEFAULTS)  # the tuned KJV/WEB network, as the starting point
     if not args.imports:
         return
     dists = {k: optuna.distributions.FloatDistribution(*v, log=True) if k == "learning_rate" else optuna.distributions.CategoricalDistribution(v) for k, v in SPACE.items()}
@@ -190,7 +189,8 @@ def prepare_study(args: argparse.Namespace) -> None:
     for path in args.imports:
         for r in pd.read_csv(path).query("fold == @args.fold").itertuples():
             p = {k: json.loads(r.settings)[k] for k in SPACE}
-            if json.dumps(p, sort_keys=True) not in known:
+            inside = all(SPACE[k][0] <= v <= SPACE[k][1] if k == "learning_rate" else v in SPACE[k] for k, v in p.items())
+            if inside and json.dumps(p, sort_keys=True) not in known:
                 study.add_trial(optuna.trial.create_trial(params=p, distributions=dists, value=r.acc_unique))
 
 
