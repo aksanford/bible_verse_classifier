@@ -146,6 +146,14 @@ def run_task(
     trainer.train(resume_from_checkpoint=True if resume else None)
     train_seconds = time.time() - t0
 
+    # Reload the best checkpoint with from_pretrained rather than relying on the
+    # Trainer's own reload: for checkpoints that store LayerNorm as gamma/beta
+    # (bert-base-uncased), the Trainer's load_state_dict skips those weights and
+    # leaves them at their last-step values (phase 4 logged "missing keys").
+    if trainer.state.best_model_checkpoint:
+        model = AutoModelForSequenceClassification.from_pretrained(trainer.state.best_model_checkpoint)
+        trainer.model = model.to(trainer.args.device)
+
     t0 = time.time()
     logits = trainer.predict(val_ds).predictions
     predict_seconds = time.time() - t0
