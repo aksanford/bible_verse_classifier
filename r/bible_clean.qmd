@@ -597,40 +597,63 @@ wbt_punct <- strip_psalm_titles(wbt_punct)
 ylt_punct <- strip_psalm_titles(ylt_punct, ylt_title_sentences)
 ```
 
-**Verse numbering.** WBT and BBE were moved to KJV ids above. What is left are places where a version draws a verse boundary elsewhere, or orders two verses differently. They were found by comparing each verse with the KJV verses around it (see the check below), and each is moved to the KJV verse that has the same content. When two pieces land on one id they are joined in reading order. Where a version puts two KJV verses into one, the second id has no text for that version.
+**Verse numbering.** The KJV sets the order. WBT and BBE were moved to KJV ids above, but there are still places where a version swaps two verses, joins them, or puts part of a verse under the next number (YLT often does). `r/verse_alignment.csv` lists them all. Each row says which KJV verse a piece of text belongs to:
+
+-   `version`, `id`: the verse as numbered in that version's file
+-   `starts_with`: the words where the piece starts, or empty for the start of the verse. A piece runs to the start of the next one.
+-   `kjv_id`: the KJV verse with the same content
+
+The list was made by testing, for every pair of neighbouring verses, whether another boundary or order fits the KJV, WEB and ASV wording better, and then reading each candidate. Verses that end in "saying," where the KJV opens the next one with it were found by a separate search. Pieces that land on one id are joined in reading order. Where a version leaves a verse out, its text stays empty.
 
 ```{r}
-verse_moves <- bind_rows(
-  # Follow manuscripts without the "three in heaven" sentence of 1 John 5:7
-  tibble(version = c("ASV", "BBE"), from = 62005007, to = 62005006),
-  tibble(version = c("DBY", "WEB"), from = 62005007, to = 62005008),
-  # Philippians 1:16-17 in the opposite order
-  expand_grid(version = c("ASV", "BBE", "DBY"), tibble(from = c(50001016, 50001017), to = c(50001017, 50001016))),
-  # Matthew 23:13-14 in the opposite order
-  tibble(version = "WEB", from = c(40023013, 40023014), to = c(40023014, 40023013)),
-  # Isaiah 64: BBE verse 1 holds KJV 1-2, so the rest of the chapter is one behind
-  tibble(version = "BBE", from = 23064002:23064011, to = from + 1),
-  # Daniel 10: BBE verse 18 holds KJV 18-19
-  tibble(version = "BBE", from = 27010019:27010020, to = from + 1),
-  # YLT verse boundaries: Genesis 8:15-17, Genesis 18:10-14, Psalm 73:3-4,
-  # Song of Solomon 2:1-2, John 8:1-2
-  tibble(
-    version = "YLT",
-    from = c(1008016, 1018011, 1018012, 1018013, 19073003, 22002001, 43008001),
-    to = c(1008017, 1018010, 1018011, 1018012, 19073004, 22002002, 43008002)
-  )
-)
+verse_alignment <- read_csv(here("r", "verse_alignment.csv"), col_types = "cicd")
+
+# Cut one verse into the pieces listed for it
+cut_verse <- function(t, starts_with) {
+  at <- map_int(starts_with, \(s) if (is.na(s)) 1L else str_locate(t, fixed(s))[1, "start"])
+  stopifnot(!anyNA(at), !is.unsorted(at, strictly = TRUE))
+  str_sub(t, at, c(at[-1] - 1L, -1L))
+}
+
+align_verses <- function(df, v) {
+  rules <- verse_alignment |> filter(version == v)
+  # Text before the first listed piece stays where it is
+  keep_start <- rules |> filter(!any(is.na(starts_with)), .by = id) |> distinct(version, id) |> mutate(kjv_id = id)
+  pieces <- bind_rows(keep_start, rules) |>
+    inner_join(df, by = "id") |>
+    mutate(piece = cut_verse(t[1], starts_with), .by = id) |>
+    select(id, kjv_id, t = piece)
+  stopifnot(all(rules$id %in% df$id))
+
+  df |>
+    filter(!id %in% rules$id) |>
+    mutate(kjv_id = id) |>
+    bind_rows(pieces) |>
+    arrange(id) |>
+    summarise(t = str_flatten(t, " "), .by = kjv_id) |>
+    select(id = kjv_id, t) |>
+    arrange(id)
+}
+
+# WEB labels the speakers in the Song of Solomon ("Beloved", "Lover", "Friends"),
+# usually at the end of the verse before the speech. They are not verse text.
+drop_speakers <- function(df) {
+  df |>
+    mutate(t = if_else(
+      id %/% 1000000 == 22,
+      str_squish(str_remove_all(t, "(?<=[.,!?]\\s{0,3})\\b(Beloved|Lover|Friends)\\b(?=\\s+[A-Z]|\\s*$)")),
+      t
+    ))
+}
 
 all_versions <- list(
-  KJV = kjv_cln, WEB = web_cln, ASV = asv_punct, BBE = bbe_punct,
+  KJV = kjv_cln, WEB = drop_speakers(web_cln), ASV = asv_punct, BBE = bbe_punct,
   DBY = dby_punct, WBT = wbt_punct, YLT = ylt_punct
 ) |>
-  map(\(df) df |> select(id, t) |> strip_stanza_letters() |> clean_unseen()) |>
+  imap(\(df, v) {
+    df |> select(id, t) |> align_verses(v) |> strip_stanza_letters() |> clean_unseen()
+  }) |>
   list_rbind(names_to = "version") |>
-  left_join(verse_moves, by = c("version", "id" = "from")) |>
-  arrange(version, id) |>
-  mutate(id = coalesce(to, id)) |>
-  summarise(t = str_flatten(t, " "), .by = c(version, id)) |>
   filter(id %in% kjv_cln$id)
 ```
 
@@ -649,7 +672,33 @@ all_versions <- all_versions |>
   ) |>
   select(id, b, c, v, split, fold, version, t) |>
   arrange(id, version)
+```
 
+**Repeated verses.** The split keeps verses with the same wording in KJV or WEB together, but other versions have repeats of their own (Genesis 10:15 and 1 Chronicles 1:13 read the same in ASV, for example). `grp` links all verses that share their exact text in any of the seven versions. `repeats_test` marks verses outside the test set that are linked to a test verse. When training on more than KJV and WEB, leave those out, and keep each `grp` in one fold.
+
+```{r}
+all_versions <- all_versions |> mutate(grp = id)
+
+repeat {
+  before <- all_versions$grp
+  all_versions <- all_versions |>
+    mutate(grp = min(grp), .by = t) |>
+    mutate(grp = min(grp), .by = id)
+  if (identical(before, all_versions$grp)) break
+}
+
+test_grps <- all_versions |> filter(split == "test") |> pull(grp) |> unique()
+
+all_versions <- all_versions |>
+  mutate(repeats_test = grp %in% test_grps & coalesce(split, "") != "test") |>
+  select(id, b, c, v, split, fold, grp, repeats_test, version, t)
+
+all_versions |>
+  distinct(id, split, repeats_test) |>
+  count(split, repeats_test)
+```
+
+```{r}
 all_versions_wide <- all_versions |>
   pivot_wider(names_from = version, values_from = t)
 
@@ -752,7 +801,12 @@ stopifnot(
   setequal(all_versions_wide$id, kjv_cln$id),
   all(count(all_versions, id, version)$n == 1),
   setequal(filter(all_versions_wide, split == "test")$id, test$id),
-  setequal(filter(all_versions_wide, !is.na(fold))$id, cv_folds$id)
+  setequal(filter(all_versions_wide, !is.na(fold))$id, cv_folds$id),
+  # Once the marked repeats are left out, no text is shared with the test set
+  !any(
+    filter(all_versions, coalesce(split, "") != "test", !repeats_test)$t %in%
+      filter(all_versions, split == "test")$t
+  )
 )
 
 # No text appears in more than one split
