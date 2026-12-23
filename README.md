@@ -271,12 +271,20 @@ The full write-up is in the accompanying paper.
 ├── scripts/
 │   ├── train.py           # train final model, report test metrics, save model
 │   ├── case_experiment.py # capitalization / punctuation experiment (10 seeds)
-│   └── cv_experiment.py   # cross-validation runs (phases 0, 1 and 3)
+│   ├── cv_experiment.py   # cross-validation runs (phases 0, 1 and 3)
+│   ├── train_final_cnn.py  # final model: tuned CNN on all non-test data, one test look
+│   └── export_app_model.py # export a model + verse table for the app
+├── app/               # Shiny app (Shinylive: runs in the browser, deployed to GitHub Pages)
+│   ├── app.py, style.css
+│   ├── models.py      # NumPy runtime for linear n-gram models and Keras CNN/pooling networks
+│   ├── textclean.py   # the R cleaning rules, for text typed into the app
+│   ├── model/         # the exported model (model.json, weights, vocabulary)
+│   └── data/          # KJV/WEB verse text with held-out and final-model predictions
 ├── notebooks/
 │   ├── 01_train_and_tune.ipynb      # tuning, seed/split stability, validation results, CV baselines
 │   ├── 02_model_diagnostics.ipynb   # what the model learned, calibration, unseen versions
 │   └── colab/                       # Colab notebooks for the embedding and transformer phases
-├── tests/             # unit tests for data loading, folds and baselines
+├── tests/             # unit tests for data loading, folds, baselines and the app runtime
 ├── docs/experiment_plan.md  # cross-validation experiment plan
 ├── docs/figures/      # figures used in this README
 ├── docs/results/      # per-run results (capitalization experiments, cv/ for cross-validation)
@@ -309,6 +317,16 @@ pip install -e ".[analysis,dev]"
    ```
    `scripts/train.py` refits the original model on train + validation and scores the test set. The test set is sealed during the cross-validation experiment, so hold off on it until a final model is chosen.
 4. **Explore.** Open the notebooks in `notebooks/`.
+5. **Train the final model and update the app.** The final model is the tuned CNN. `scripts/train_final_cnn.py` trains it on all non-test data with the cross-validated recipe (seed 62095, early stopping on a grouped 10 % hold-out) and scores it once on the test set. The app in `app/` runs whichever model was last exported to `app/model/`.
+   ```bash
+   python scripts/train_final_cnn.py    # writes models/final_cnn/ and docs/results/final_cnn_test.json
+   python scripts/export_app_model.py --name "Tuned CNN" --status final --unseal-test \
+       --metric "test accuracy" 0.9381 --metric "5-fold cross-validated accuracy" 0.9338 \
+       keras models/final_cnn/final_cnn.keras --oof docs/results/cv/oof/cnn_28_*.csv.gz
+   shiny run app/app.py                 # preview locally (pip install shiny)
+   ```
+   `export_app_model.py nbsvm` exports a linear n-gram model instead.
+   The export checks that the app's NumPy runtime matches the original model on every verse and that the Python cleaning matches R's. Test verses are listed without predictions until `--unseal-test` is passed. The `app` workflow publishes the app to GitHub Pages with [Shinylive](https://shiny.posit.co/py/docs/shinylive.html) on pushes to `main` that touch `app/`.
 
 Run the tests with `pytest`.
 

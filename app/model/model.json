@@ -1,0 +1,124 @@
+{
+  "type": "keras_graph",
+  "seq_length": 100,
+  "classes": [
+    "KJV",
+    "WEB"
+  ],
+  "layers": [
+    {
+      "name": "input_layer",
+      "class_name": "InputLayer",
+      "config": {},
+      "inbound": []
+    },
+    {
+      "name": "embedding",
+      "class_name": "Embedding",
+      "config": {},
+      "inbound": [
+        "input_layer"
+      ]
+    },
+    {
+      "name": "conv1d",
+      "class_name": "Conv1D",
+      "config": {
+        "activation": "relu",
+        "padding": "same",
+        "use_bias": true
+      },
+      "inbound": [
+        "embedding"
+      ]
+    },
+    {
+      "name": "conv1d_1",
+      "class_name": "Conv1D",
+      "config": {
+        "activation": "relu",
+        "padding": "same",
+        "use_bias": true
+      },
+      "inbound": [
+        "embedding"
+      ]
+    },
+    {
+      "name": "global_max_pooling1d",
+      "class_name": "GlobalMaxPooling1D",
+      "config": {},
+      "inbound": [
+        "conv1d"
+      ]
+    },
+    {
+      "name": "global_max_pooling1d_1",
+      "class_name": "GlobalMaxPooling1D",
+      "config": {},
+      "inbound": [
+        "conv1d_1"
+      ]
+    },
+    {
+      "name": "pool",
+      "class_name": "Concatenate",
+      "config": {
+        "axis": -1
+      },
+      "inbound": [
+        "global_max_pooling1d",
+        "global_max_pooling1d_1"
+      ]
+    },
+    {
+      "name": "dense",
+      "class_name": "Dense",
+      "config": {
+        "activation": "relu",
+        "use_bias": true
+      },
+      "inbound": [
+        "pool"
+      ]
+    },
+    {
+      "name": "dropout",
+      "class_name": "Dropout",
+      "config": {},
+      "inbound": [
+        "dense"
+      ]
+    },
+    {
+      "name": "output",
+      "class_name": "Dense",
+      "config": {
+        "activation": "softmax",
+        "use_bias": true
+      },
+      "inbound": [
+        "dropout"
+      ]
+    }
+  ],
+  "weights": "weights.npz",
+  "vocab": "vocab.txt",
+  "display": {
+    "name": "Tuned CNN",
+    "summary": "A small convolutional neural network trained from scratch. Each word becomes a learned 128-number vector; 256 filters slide over every 3- and 5-word window of the verse, the strongest match of each filter is kept, and a small dense layer turns those 512 signals into a KJV-or-WEB probability. It reads at most 100 words.",
+    "status": "final",
+    "trained_on": "training + validation verses"
+  },
+  "metrics": [
+    {
+      "label": "test accuracy",
+      "value": 0.9381
+    },
+    {
+      "label": "5-fold cross-validated accuracy",
+      "value": 0.9338
+    }
+  ],
+  "test_sealed": false
+}

@@ -1,0 +1,27 @@
+{
+  "model": "tuned CNN (phase 5 trial 28)",
+  "seed": 62095,
+  "params": {
+    "embedding_dim": 128,
+    "dense_units": 64,
+    "dropout_rate": 0.4,
+    "learning_rate": 0.0004260236639580928,
+    "batch_size": 32,
+    "epochs": 8,
+    "filters": 256,
+    "kernels": [
+      3,
+      5
+    ],
+    "max_tokens": 10000
+  },
+  "trained_on": "train + validation pool (54,754 rows; 49,280 fitted, rest held out for early stopping)",
+  "epochs_run": 4,
+  "best_epoch": 2,
+  "train_seconds": 117,
+  "test_rows": 6054,
+  "test_accuracy": 0.9380574826560951,
+  "kjv_recall": 0.9154278163197885,
+  "web_recall": 0.9606871489924017,
+  "tensorflow": "2.22.0"
+}
