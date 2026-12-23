@@ -1,6 +1,7 @@
 # Data and trained models (download / regenerate locally)
 data/raw/*
 data/processed/*
+data/processed_case/*
 !data/**/.gitkeep
 models/
 
@@ -21,3 +22,6 @@ dist/
 .DS_Store
 .vscode/
 .idea/
+
+# Experiment outputs (results summaries are copied into docs/results/)
+outputs/

@@ -3,10 +3,14 @@
 Cleaning and the train/val/test split are done in R (``r/bible_clean.qmd``),
 which writes to ``data/processed/``:
 
-* ``d_trn.csv``, ``d_val.csv``, ``d_test.csv``: columns ``id, b, c, v, t``,
-  where ``v`` is the *version* label (KJV or WEB);
-* ``bbe_cln.csv``, ``wbt_cln.csv``: columns ``id, b, c, v, t``, where ``v`` is
-  the *verse number* (as in the raw Kaggle files).
+* ``d_trn.csv``, ``d_val.csv``, ``d_test.csv``: columns ``id, b, c, v, version, t``,
+  where ``v`` is the verse number and ``version`` the label (KJV or WEB);
+* ``bbe_cln.csv``, ``wbt_cln.csv``: columns ``id, b, c, v, t``.
+
+The text is already fully cleaned in R: lowercased, with all punctuation
+removed. Rendering the R script with ``keep_case: true`` writes a variant that
+keeps divine terms capitalized mid-sentence to ``data/processed_case/``; pass
+that folder as ``data_dir`` to use it.
 
 This module reads them into one tidy layout with one row per (verse, version):
 
@@ -37,7 +41,7 @@ def _read(path: Path, rename: dict[str, str]) -> pd.DataFrame:
 def load_splits(data_dir: Path | str = config.PROCESSED_DIR) -> dict[str, pd.DataFrame]:
     """Load ``{"train", "val", "test"}`` frames."""
     data_dir = Path(data_dir)
-    rename = {"b": "book", "c": "chapter", "t": "text", "v": "version"}
+    rename = {"b": "book", "c": "chapter", "v": "verse", "t": "text"}
     return {name: _read(data_dir / f, rename) for name, f in _SPLIT_FILES.items()}
 
 

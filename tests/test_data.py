@@ -35,7 +35,7 @@ def test_parallel_view_has_one_column_per_version():
 
 
 def test_loaders_read_r_output_layout(tmp_path):
-    split_row = "id,b,c,v,t\n1001001,1,1,KJV,in the beginning God created\n"
+    split_row = "id,b,c,v,version,t\n1001001,1,1,1,KJV,in the beginning God created\n"
     for f in ("d_trn.csv", "d_val.csv", "d_test.csv"):
         (tmp_path / f).write_text(split_row)
     ext_row = "id,b,c,v,t\n1001001,1,1,1,at the first God made\n"
@@ -43,7 +43,7 @@ def test_loaders_read_r_output_layout(tmp_path):
         (tmp_path / f).write_text(ext_row)
 
     train = load_splits(tmp_path)["train"]
-    assert train.loc[0, "version"] == "KJV" and train.loc[0, "book"] == 1
+    assert train.loc[0, "version"] == "KJV" and train.loc[0, "book"] == 1 and train.loc[0, "verse"] == 1
 
     bbe = load_external(tmp_path)["BBE"]
     assert bbe.loc[0, "version"] == "BBE" and bbe.loc[0, "verse"] == 1

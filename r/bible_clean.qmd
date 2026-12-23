@@ -4,123 +4,332 @@ author: "Andrew K. Sanford"
 format: html
 editor: visual
 output: console
+params:
+  keep_case: false
 ---
 
 ```{r}
-#|include: FALSE
+#| include: false
 library(tidyverse)
 library(rsample)
+library(here)
+
+# By default the text is fully lowercased with all punctuation removed. Render with
+#   quarto render r/bible_clean.qmd -P keep_case:true
+# to keep divine terms capitalized mid-sentence instead (see "Capitalization" below).
+if (!exists("params")) params <- list(keep_case = FALSE)
+keep_case <- isTRUE(params$keep_case)
 ```
 
 *Read in Bible versions*
 
 ```{r}
-# King James Version (Standardized)
-kjv_raw <- read_csv('../data/raw/t_kjv.csv', show_col_types = FALSE)
+read_version <- function(file) {
+  read_csv(here("data", "raw", file), show_col_types = FALSE)
+}
 
-# World English Bible (Completed 2020)
-web_raw <- read_csv('../data/raw/t_web.csv', show_col_types = FALSE)
-
-# WBT
-wbt_raw <- read_csv('../data/raw/t_wbt.csv', show_col_types = FALSE)
-
-# BBE
-bbe_raw <- read_csv('../data/raw/t_bbe.csv', show_col_types = FALSE)
-
-
-kjv_cln <- kjv_raw
-web_cln <- web_raw
-
-wbt_cln <- wbt_raw
-bbe_cln <- bbe_raw
+kjv_raw <- read_version("t_kjv.csv") # King James Version (Standardized)
+web_raw <- read_version("t_web.csv") # World English Bible (Completed 2020)
+wbt_raw <- read_version("t_wbt.csv") # Webster's Bible (1833)
+bbe_raw <- read_version("t_bbe.csv") # Bible in Basic English (1941)
+asv_raw <- read_version("t_asv.csv") # American Standard Version (1901)
+ylt_raw <- read_version("t_ylt.csv") # Young's Literal Translation (1862)
 ```
 
-*Preliminary cleaning steps*
+*Remove version-specific markup*
+
+Each source file has its own annotations that are not part of the verse text. These are removed before any shared cleaning so that every version goes through the same steps afterwards.
+
+-   **WEB** has `{...}` translator footnotes, a stray `&gt;` left from the Psalm titles (117 Psalms), and Romans 14:24-26 appended to Romans 14:23 with `(14:24)`-style markers, where the KJV numbers them Romans 16:25-27.
+-   **KJV** has one empty junk row.
 
 ```{r}
-# Remove {} annotations from WEB
-web_cln <- web_cln |>
-  mutate(t = str_remove_all(t, "\\{[^}]*\\}"))
+web_cln <- web_raw |>
+  mutate(t = t |>
+    str_remove_all("\\{[^}]*\\}") |> # translator footnotes
+    str_remove_all("&[a-z]+;") |>    # leftover HTML entities (&gt;)
+    str_squish())
 
-# Remove one empty junk row in KJV
-kjv_cln <- kjv_cln |>
-  filter_out(str_detect(t, "^\\[?\\]?$") | t == "")
+# Move WEB's Romans 14:24-26 back to the KJV verse ids (Romans 16:25-27)
+rom_14_23 <- web_cln |>
+  filter(id == 45014023) |>
+  pull(t) |>
+  str_split("\\s*\\(14:2[4-6]\\)\\s*") |>
+  unlist()
+
+web_cln <- web_cln |>
+  mutate(t = case_when(
+    id == 45014023 ~ rom_14_23[1],
+    id == 45016025 ~ rom_14_23[2],
+    id == 45016026 ~ rom_14_23[3],
+    id == 45016027 ~ rom_14_23[4],
+    .default = t
+  ))
+
+kjv_cln <- kjv_raw |>
+  filter(!(str_detect(t, "^\\[?\\]?$") | t == ""))
+```
+
+*Where do capital letters occur?*
+
+The first version of this script kept a hand-picked list of `divine_terms` capitalized (He, His, Thou, Lord, ...) on the assumption that the translations capitalize pronouns that refer to God. Counting where these capitals sit shows that neither version does this. Practically every capitalized *He*, *His*, *Him*, *Thou*, *Thy* and *Your* is the first word of a verse, a sentence, or a quotation, not a word in the middle of a sentence.
+
+```{r}
+cap_position <- function(df, terms = c("He", "His", "Him", "Thou", "Thy", "Your")) {
+  map(terms, \(term) {
+    total <- sum(str_count(df$t, str_glue("\\b{term}\\b")))
+    start <- sum(str_detect(df$t, str_glue("^\\W*{term}\\b")))
+    mid <- sum(str_count(df$t, str_glue("[A-Za-z] {term}\\b")))
+    tibble(
+      term = term,
+      verse_start = start,
+      after_punctuation = total - start - mid,
+      mid_sentence = mid
+    )
+  }) |>
+    list_rbind()
+}
+
+bind_rows(
+  KJV = cap_position(kjv_cln),
+  WEB = cap_position(web_cln),
+  .id = "version"
+) |>
+  arrange(term, version)
+```
+
+The two versions do differ in *where* sentences start, which is why the capitals differ so much. For example, many KJV verses begin "And he ..." where the WEB begins "He ...".
+
+```{r}
+he_compare <- kjv_cln |>
+  select(id, kjv = t) |>
+  inner_join(web_cln |> select(id, web = t), by = "id") |>
+  filter(str_detect(web, "\\bHe\\b"), !str_detect(kjv, "\\bHe\\b"))
+
+he_compare |>
+  summarise(
+    verses = n(),
+    web_starts_with_He = sum(str_detect(web, "^He\\b")),
+    web_He_after_punctuation = sum(str_detect(web, "[.!?;]\\s+He\\b")),
+    kjv_starts_with_And_he = sum(str_detect(kjv, "^[Aa]nd he\\b"))
+  )
+```
+
+The KJV also has no quotation marks, so quoted speech starts with a capital after a comma ("And he said, Thou art ..."), while the WEB starts it after a quotation mark.
+
+So a capital at the start of a sentence says more about sentence structure and punctuation style than about meaning.
+
+*Capitalization*
+
+**By default all text is lowercased.** The capitalization rules below are kept as an option (`keep_case: true`) for experiments with case-sensitive models. When it is on, capitalization is handled in two steps:
+
+1.  **Every sentence start is lowercased.** A "start" is any word that does not directly follow another word: the start of the verse, or any word after punctuation (a period, colon, comma or quotation mark). The comma case is needed because the KJV opens quoted speech after a comma. Some real divine references at a sentence start lose their capital, which is the price of not mistaking *He* or *Your* for one.
+2.  **Mid-sentence, only divine terms keep their capital.** Everything else is lowercased. The list below is built from the text itself: each word is one that the KJV or WEB capitalizes mid-sentence when it refers to God, while using a lowercase form elsewhere (*God*/*god*, *LORD*/*Lord*/*lord*, *Spirit*/*spirit*). Pronouns are not on it because neither version capitalizes them mid-sentence. Epithets the versions treat differently (*Yahweh of Hosts*, *Son of Man*, *Most High*, *Holy Ghost*) are included on purpose.
+
+The rule needs no information about the version, so it is applied the same way to every version and to text the model has never seen. It replaces an earlier fix that lowercased WEB verses beginning *He*/*His* whenever the matching KJV verse began "And he". That fix depended on the other version's text and only ever changed WEB rows, so it could not be applied to new text.
+
+```{r}
+divine_terms <- c(
+  "God", "GOD", "LORD", "Lord", "Almighty", "Christ",   # names and titles
+  "Father", "Son", "Spirit", "Holy", "Ghost",           # Trinity
+  "Most", "High", "Savior", "Saviour", "Redeemer",      # epithets
+  "Maker", "Creator", "Lamb", "Word", "Rock", "Mighty",
+  "One", "Name", "Hosts", "Man"
+)
+
+case_text <- function(t) {
+  t |>
+    # 1. Lowercase every word that does not directly follow another word
+    str_replace_all("(?<![A-Za-z] )\\b[A-Za-z]+\\b", str_to_lower) |>
+    # 2. Lowercase every remaining word that is not a divine term
+    str_replace_all("\\b[A-Za-z]+\\b", \(w) if_else(w %in% divine_terms, w, str_to_lower(w)))
+}
+
+apply_case <- if (keep_case) case_text else str_to_lower
 ```
 
 *Clean punctuation*
 
-Punctuation will be removed with the exception of apostrophes, which would potentially lead to problematic conversions such as God's -\> Gods, for instance. One caveat is that the WEB version used apostrophes and single quote marks, so those still need to be removed.
+All punctuation is removed, apostrophes included (*don't* becomes *dont*). With lowercased text this merges possessives with plurals (*God's* and *gods* both become *gods*), which a test found makes no measurable difference to accuracy.
+
+Dashes and hyphens are replaced by a space. The WEB uses `--` as a dash in 85 verses ("the Lord--that the wife"), which would otherwise glue two words together (*Lordthat*). It also hyphenates far more compounds than the KJV (1,674 vs. 37, e.g. *sin-offering*, *hill-country*). Splitting them lets the model learn the words rather than one edition's typography.
 
 ```{r}
-clean_punc <- function(df) {
-  df |>
-    mutate(
-      t = str_remove_all(t, "(?<!\\w)'|'(?!\\w)"),  # remove single-quote apostrophes
-      t = str_remove_all(t, "[^\\w\\s'\\-]"),       # remove remaining punctuation except ' and -
-      t = str_squish(t)
-    )
+split_dashes <- function(t) str_replace_all(t, "-+|—", " ")
+
+clean_punc <- function(t) {
+  t |>
+    str_remove_all("[^\\w\\s]") |>
+    str_squish()
 }
-kjv_cln <- clean_punc(kjv_cln)
-web_cln <- clean_punc(web_cln)
 ```
 
-\*This does not address any coincidental capitalization of a term like "He" if it happens to occur at the start of a sentence. This will likely leave some lingering capitalized terms that should have been converted, but their locations should not differ greatly between KJV and WEB versions.
+*Combine KJV and WEB*
 
-*Clean Capitalization*
-
-There are many instances where capitalization has semantic meaning (i.e., He, Him, His), so we will carve out a list of divine_terms that should be tokenized separately from their lowercase counterparts. Everything else will be converted to lower-case.
+Punctuation is kept for now because the capitalization step needs it to find sentence starts. A lowercase, punctuation-free `key` is used to find empty and duplicate verses.
 
 ```{r}
-divine_terms <- c(
-  "He","Him","His","Himself",
-  "Thou","Thee","Thy","Thine","Thyself",
-  "God","Lord","LORD","Jehovah","Father",
-  "Son","Holy", "Spirit","Ghost",
-  "Messiah","Christ", "Good", "Savior",
-  "Saviour","Redeemer", "Hosts",
-  "Host","Lawgiver", "Intercessor","Prophet",
-  "Priest","Word","Light","Life","Truth",
-  "Way","Wisdom", "Rock","Comforter",
-  "Almighty","Most", "High", "Shepherd",
-  "King", "Kings","Judge","Mediator",
-  "Advocate","Deliverer","Comforter", "One",
-  "Ancient", "Days", "Living","Blood", "Your"
-)
+d_bibles <- bind_rows(KJV = kjv_cln, WEB = web_cln, .id = "version") |>
+  select(id, b, c, v, version, t) |>
+  filter(id %in% intersect(kjv_cln$id, web_cln$id)) |>
+  mutate(
+    t = split_dashes(t),
+    key = str_to_lower(clean_punc(t))
+  )
 
-clean_caps <- function(df) {
-  df |>
-    mutate(t = str_replace_all(t, "\\b[A-Za-z]+\\b", \(words) {
-    ifelse(words %in% divine_terms, words, str_to_lower(words))
-    }))
-}
-kjv_cln <- clean_caps(kjv_cln)
-web_cln <- clean_caps(web_cln)
+d_bibles |> count(version)
 ```
 
-\*Among the divine_terms sensitive to capitalization, one inconsistency in spelling was noticed with Savior (WEB) vs Saviour (KJV). There do not appear to be any other discrepancies with these terms in particular after manual review.
+*Drop empty and identical verses*
 
-\*"You" was initially included in this list, as it is used occasionally when someone is speaking directly to God, but these occurrences are limited and overwhelmed by verses where "You" is simply the beginning of a sentence/verse.
+The WEB moves a few verses that are missing from the oldest manuscripts into footnotes (e.g. Luke 17:36, Acts 8:37), so they are empty once footnotes are removed. Some verses are also word-for-word identical in both versions. Neither kind can be classified, so both renderings of those verses are dropped.
+
+```{r}
+empty_ids <- d_bibles |> filter(key == "") |> pull(id) |> unique()
+
+identical_ids <- d_bibles |>
+  select(id, version, key) |>
+  pivot_wider(names_from = version, values_from = key) |>
+  filter(KJV == WEB) |>
+  pull(id)
+
+cat("Empty verses:", length(empty_ids), "\n")
+cat("Identical verses:", length(identical_ids), "\n")
+
+d_bibles |>
+  filter(id %in% identical_ids, version == "KJV") |>
+  slice_sample(n = 5) |>
+  select(id, t)
+
+d_bibles <- d_bibles |>
+  filter(!id %in% c(empty_ids, identical_ids))
+```
+
+*Group repeated verses*
+
+Some verses are repeated word for word under different ids within a version (the offerings in Numbers 7, Psalms 14 and 53, parallel passages in Kings and Chronicles). Splitting on `id` alone could put one copy in training and another in test, letting the model score points by memorization. Verses that share their text (in either version, or across versions) are linked into one group, and the split is made on groups.
+
+```{r}
+d_bibles <- d_bibles |> mutate(grp = id)
+
+repeat {
+  before <- d_bibles$grp
+  d_bibles <- d_bibles |>
+    mutate(grp = min(grp), .by = key) |>
+    mutate(grp = min(grp), .by = id)
+  if (identical(before, d_bibles$grp)) break
+}
+
+d_bibles |>
+  distinct(id, grp) |>
+  count(grp, name = "verses") |>
+  count(verses, name = "groups")
+```
+
+*Split into train, validation and test*
+
+The split is stratified by book so every split covers Genesis through Revelation. Two details matter here. `strata` must be a factor: a numeric book number is binned into quartiles. And `pool = 0` is needed because every book is under 10% of the verses, so with the default `pool = 0.1` rsample warns "Too little data to stratify" and silently makes an unstratified split. (The first version of this script hit exactly that, so its split was random rather than stratified.)
+
+```{r}
+set.seed(7392)
+
+# Groups that span books (parallel passages) are stratified by the book of their first verse
+d_bibles <- d_bibles |>
+  mutate(grp_book = factor(b[which.min(id)]), .by = grp)
+
+# Split by group (keeps KJV/WEB pairs and repeated verses together), stratified by book
+split1 <- group_initial_split(d_bibles, group = grp, strata = grp_book, prop = 0.8, pool = 0)
+train <- training(split1)
+temp <- testing(split1)
+
+# Split remaining 20% evenly into validation and test
+split2 <- group_initial_split(temp, group = grp, strata = grp_book, prop = 0.5, pool = 0)
+val <- training(split2)
+test <- testing(split2)
+```
+
+*Cross-validation folds*
+
+Model selection uses 5-fold cross-validation on train + validation, so the test set is only used once, at the very end. The folds follow the same rules as the split: whole groups go to one fold, and folds are stratified by book. They are drawn with their own seed after the split, so adding them did not change the split.
+
+```{r}
+set.seed(2412)
+cv <- group_vfold_cv(bind_rows(train, val), group = grp, v = 5, strata = grp_book, pool = 0)
+
+cv_folds <- map2(cv$splits, seq_along(cv$splits), \(s, k) {
+  assessment(s) |> distinct(id, grp) |> mutate(fold = k)
+}) |>
+  list_rbind() |>
+  arrange(id)
+
+cv_folds |> count(fold, name = "verses")
+```
+
+```{r}
+bind_rows(
+  train = train |> distinct(id, b),
+  val = val |> distinct(id, b),
+  test = test |> distinct(id, b),
+  .id = "split"
+) |>
+  count(split, b) |>
+  mutate(split = factor(split, levels = c("train", "val", "test"))) |>
+  mutate(pct = n / sum(n), .by = b) |>
+  ggplot(aes(x = factor(b), y = pct, fill = split)) +
+  geom_col(position = "stack") +
+  geom_hline(yintercept = c(0.8, 0.9), linetype = "dashed", colour = "white", linewidth = 0.4) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Book", y = "% of verses", fill = "Split",
+       title = "Split proportion by book") +
+  theme(axis.text.x = element_text(size = 6))
+```
+
+*Apply capitalization and punctuation cleaning*
+
+```{r}
+finish_text <- function(df) {
+  df |>
+    mutate(t = clean_punc(apply_case(t))) |>
+    select(id, b, c, v, version, t)
+}
+
+train <- finish_text(train)
+val <- finish_text(val)
+test <- finish_text(test)
+```
+
+With `keep_case: true`, the pronouns are no longer capitalized, while the divine terms that really differ between the versions remain (*LORD*, *Spirit*, *Most High*, *Hosts*). With the default, every count below is 0.
+
+```{r}
+c("He", "His", "Thou", "Your", "God", "LORD", "Lord", "Spirit", "Most", "Hosts", "Man", "Israel") |>
+  map(\(term) {
+    train |>
+      summarise(n = sum(str_count(t, str_glue("\\b{term}\\b"))), .by = version) |>
+      mutate(term = term)
+  }) |>
+  list_rbind() |>
+  pivot_wider(names_from = version, values_from = n)
+```
 
 *Unique words across both versions*
 
 ```{r}
-word_freq <- function(df, label) {
+word_freq <- function(df) {
   df |>
     pull(t) |>
     str_split("\\s+") |>
     unlist() |>
     tibble(word = _) |>
-    count(word, sort = TRUE) |>
-    mutate(version = label)
+    count(word, sort = TRUE)
 }
 
-freq_kjv <- word_freq(kjv_cln, "KJV")
-freq_web <- word_freq(web_cln, "WEB")
+freq_kjv <- word_freq(filter(train, version == "KJV"))
+freq_web <- word_freq(filter(train, version == "WEB"))
 
 # Most frequent words exclusive to each version
 list(
-  kjv_only = freq_kjv |> filter(word %in% setdiff(freq_kjv, freq_web)) |> head(20),
-  web_only = freq_web |> filter(word %in% setdiff(freq_web, freq_kjv)) |> head(20)
+  kjv_only = freq_kjv |> filter(!word %in% freq_web$word) |> head(20),
+  web_only = freq_web |> filter(!word %in% freq_kjv$word) |> head(20)
 )
 ```
 
@@ -128,195 +337,31 @@ Here we see some major discrepancies that indicate where the model will find use
 
 The largest discrepancy is the use of "Yahweh" in the WEB, whereas KJV follows the older tradition of never invoking that name itself and only referring to it with "LORD" (all caps). WEB uses "LORD" only twice. Another similar situation is the use of "Ghost" as in "Holy Ghost" which is more often referred as "Holy Spirit" in WEB and more modern versions.
 
-*Further investigation of unique terms*
-
-```{r}
-count_terms <- function(df, label) {
-   map(unique(divine_terms), \(term) {
-     n <- sum(str_count(df$t, paste0("\\b", term, "\\b")))
-     tibble(term = term, n = n)
-   }) |>
-     list_rbind() |>
-     mutate(version = label)
- }
- 
- bind_rows(
-   count_terms(kjv_cln, "KJV"),
-   count_terms(web_cln, "WEB")
- ) |>
-   pivot_wider(names_from = version, values_from = n) |>
-   mutate(diff = WEB - KJV) |>
-   filter(KJV > 0 | WEB > 0) |>
-   arrange(desc(abs(diff)))
-```
-
-Some of these differences in word usage are note immediately understandable - why is there so much more usage of "He" in WEB?
-
-```{r}
-# Pull parallel verses where WEB has "He" (capitalized, mid-sentence) but KJV does not
- he_compare <- kjv_raw |>
-   select(b, c, v, kjv = t) |>
-   inner_join(web_raw |> select(b, c, v, web = t), by = c("b", "c", "v")) |>
-   filter(
-     str_detect(web, "\\bHe\\b"),       # WEB has capitalized He
-     !str_detect(kjv, "\\bHe\\b")       # KJV does not
-   )
- 
- cat("Verses where WEB has 'He' but KJV does not:", nrow(he_compare), "\n\n")
- he_compare |> slice_sample(n = 10) |> select(b, c, v, kjv, web)
-```
-
-```{r}
- # Check how many of the WEB "He" instances are sentence-starting (preceded by nothing or punctuation)
- # vs. mid-sentence — compare with what KJV has at the same position
- he_compare |>
-   mutate(
-     web_he_start = str_detect(web, "^He\\b"),           # verse starts with He
-     web_he_after_punct = str_detect(web, "[.!?;]\\s+He\\b"),  # He follows sentence-ending punct
-     kjv_starts_and_he = str_detect(kjv, "^And he\\b|^and he\\b")  # KJV starts "And he"
-   ) |>
-   summarise(
-     total = n(),
-     web_verse_starts_with_He = sum(web_he_start),
-     web_He_after_punctuation = sum(web_he_after_punct),
-     kjv_starts_with_And_he = sum(kjv_starts_and_he)
-   )
-```
-
-Here it's a tricky difference due only to sentence structure and translation: KJV retained "And he" at the start of many verses, while WEB removes this stop-word and cuts straight to "He" - meaning that these usages should not remain capitalized for our purposes.
-
-We can't blanket convert all instances "He" at the start of a sentence into lower case, however, in the event that any of those usages are ALSO an instance of the divine pronoun "He". We need to match verses where "And he" is present in KJV and only convert "He" in those specific verses for WEB. This will be simpler to do once the versions are merged into one object, but let's investigate some of the other discrepancies first.
-
-*"His" Comparison*
-
-```{r}
-his_compare <- kjv_raw |>
-  select(b, c, v, kjv = t) |>
-  inner_join(web_raw |> select(b, c, v, web = t), by = c("b", "c", "v")) |>
-  filter(
-    str_detect(web, "\\bHis\\b"),
-    !str_detect(kjv, "\\bHis\\b")
-  )
-
-cat("Verses where WEB has 'His' but KJV does not:", nrow(his_compare), "\n\n")
-
-his_compare |> slice_sample(n = 10) |> select(b, c, v, kjv, web)
-
-his_compare |>
-  mutate(
-    web_his_start      = str_detect(web, "^His\\b"),
-    web_his_after_punct = str_detect(web, "[.!?;]\\s+His\\b"),
-    kjv_starts_and_his  = str_detect(kjv, "^[Aa]nd his\\b")
-  ) |>
-  summarise(
-    total                  = n(),
-    web_verse_starts_with_His = sum(web_his_start),
-    web_His_after_punctuation = sum(web_his_after_punct),
-    kjv_starts_with_And_his   = sum(kjv_starts_and_his)
-  )
-```
-
-Same situation for "His" as with "He" but on a lower scale. We'll fix both. The next leading discrepancies appear to be due to a genuine difference in word usage, so we won't worry further about errant capitalizations.
-
-*Combine Files Together*
-
-```{r}
-d_bibles <- bind_rows(
-  kjv_cln |> mutate(v = "KJV"),
-  web_cln |> mutate(v = "WEB")
-)
-
-cat("Total rows:", nrow(d_bibles), "\n\n")
- 
-d_bibles |> count(v) |> mutate(pct = n / sum(n) * 100)
-```
-
-*Fix He/His capitalization*
-
-```{r}
-# IDs where KJV verse starts with "And he" or "And his"
-and_he_ids <- d_bibles |>
-  filter(v == "KJV", str_detect(t, "^[Aa]nd h(e|is)\\b")) |>
-  pull(id)
-
-# For matching WEB verses, lowercase the first character
-d_bibles <- d_bibles |>
-  mutate(t = if_else(
-    v == "WEB" & id %in% and_he_ids,
-    str_replace(t, "^([A-Z])", \(x) str_to_lower(x)),
-    t
-  ))
-```
-
-*Save files for modelling*
-
-```{r}
-d_bibles |> write_csv('../data/processed/d_bibles.csv')
-
-set.seed(7392)
-
-# Split by id (keeps KJV/WEB pairs together), stratified by book
-split1 <- group_initial_split(d_bibles, group = id, strata = b, prop = 0.8)
-train <- training(split1)
-temp  <- testing(split1)
-
-# Split remaining 20% evenly into validation and test
-split2 <- group_initial_split(temp, group = id, strata = b, prop = 0.5)
-val  <- training(split2)
-test <- testing(split2)
-
-train |> write_csv('../data/processed/d_trn.csv')
-val |> write_csv('../data/processed/d_val.csv')
-test |> write_csv('../data/processed/d_test.csv')
-
-bind_rows(
-   train |> distinct(id, b) |> count(b) |> mutate(split = "train"),
-   val   |> distinct(id, b) |> count(b) |> mutate(split = "val"),
-   test  |> distinct(id, b) |> count(b) |> mutate(split = "test")
- ) |>
-   mutate(split = factor(split, levels = c("train", "val", "test"))) |>
-   group_by(b) |>
-   mutate(pct = n / sum(n)) |>
-   ggplot(aes(x = factor(b), y = pct, fill = split)) +
-   geom_col(position = "stack") +
-   geom_hline(yintercept = c(0.8, 0.9), linetype = "dashed", colour = "white", linewidth = 0.4) +
-   scale_y_continuous(labels = scales::percent) +
-   labs(x = "Book", y = "% of verses", fill = "Split",
-        title = "Split proportion by book") +
-   theme(axis.text.x = element_text(size = 6))
-```
-
 *Visualizations*
 
 ```{r}
-#Verse length
-d_bibles |>
+all_splits <- bind_rows(train, val, test)
+
+# Verse length
+all_splits |>
   mutate(word_count = str_count(t, "\\S+")) |>
-  ggplot(aes(x = word_count, fill = v)) +
+  ggplot(aes(x = word_count, fill = version)) +
   geom_density(alpha = 0.5) +
   labs(x = "Words per Verse", y = "Density", fill = "Version")
 ```
 
 ```{r}
-#Word length
-d_bibles |>
+# Word length
+all_splits |>
   mutate(avg_word_len = str_split(t, "\\s+") |> map_dbl(\(w) mean(nchar(w)))) |>
-  ggplot(aes(x = avg_word_len, fill = v)) +
+  ggplot(aes(x = avg_word_len, fill = version)) +
   geom_density(alpha = 0.5) +
   labs(x = "Average Word Length (characters)", y = "Density", fill = "Version")
 ```
 
 There does not appear to be any significant structural differences between versions, meaning that the model will rely heavily upon word choice and patterns in language across verses. Further EDA can dig more into the unique words/tokens across each version.
 
-```{r}
-# WBT
-wbt_raw <- read_csv('../data/raw/t_wbt.csv', show_col_types = FALSE)
-# BBE
-bbe_raw <- read_csv('../data/raw/t_bbe.csv', show_col_types = FALSE)
-
-wbt_cln <- wbt_raw
-bbe_cln <- bbe_raw
-```
+*Unseen versions: WBT and BBE*
 
 ```{r}
 # --- WBT versification alignment ---
@@ -324,7 +369,7 @@ bbe_cln <- bbe_raw
 # Some IDs contain split verses (annotated + non-annotated rows sharing the same id).
 
 # Tag annotated rows and extract their true verse identity
-wbt_cln <- wbt_cln |>
+wbt_cln <- wbt_raw |>
   mutate(
     is_annotated = str_detect(t, "\\\\\\d+:\\d+\\\\"),
     real_ch = as.numeric(str_extract(t, "(?<=\\\\)\\d+(?=:)")),
@@ -364,7 +409,7 @@ wbt_cln <- wbt_cln |>
 # BBE has &lt;...&gt; psalm headers, *** placeholders, and empty [] rows to clean.
 # It also shares versification shifts with WBT at 39 chapter boundaries.
 
-bbe_cln <- bbe_cln |>
+bbe_cln <- bbe_raw |>
   mutate(
     t = str_remove_all(t, "&lt;[^&]*&gt;"),
     t = str_remove_all(t, "\\*+"),
@@ -406,7 +451,8 @@ for (start_id in bbe_extras_ids) {
 
 ids_to_remap <- unlist(chains)
 
-# Apply targeted remap only to chain-identified IDs
+# Apply targeted remap only to chain-identified IDs. The 20 KJV verses absent
+# from BBE simply have no row.
 bbe_cln <- bbe_cln |>
   left_join(wbt_map, by = "id") |>
   mutate(id = if_else(id %in% ids_to_remap & !is.na(real_id), real_id, id)) |>
@@ -415,54 +461,105 @@ bbe_cln <- bbe_cln |>
   summarise(b = first(b), c = first(c), v = first(v),
             t = paste(t, collapse = " "), .groups = "drop")
 
-# Add NA placeholders for 20 KJV verses absent from BBE
-bbe_missing_ids <- setdiff(kjv_cln$id, bbe_cln$id)
-if (length(bbe_missing_ids) > 0) {
-  bbe_cln <- bind_rows(
-    bbe_cln,
-    tibble(
-      id = bbe_missing_ids,
-      b = as.numeric(substr(bbe_missing_ids, 1, nchar(bbe_missing_ids) - 6)),
-      c = as.numeric(substr(bbe_missing_ids, nchar(bbe_missing_ids) - 5,
-                            nchar(bbe_missing_ids) - 3)),
-      v = as.numeric(substr(bbe_missing_ids, nchar(bbe_missing_ids) - 2,
-                            nchar(bbe_missing_ids))),
-      t = NA_character_
-    )
-  ) |> arrange(id)
+cat("KJV verses absent from BBE:", length(setdiff(kjv_cln$id, bbe_cln$id)), "\n")
+```
+
+The unseen versions go through exactly the same text cleaning as KJV and WEB.
+
+```{r}
+clean_unseen <- function(df) {
+  df |>
+    mutate(t = t |> split_dashes() |> apply_case() |> clean_punc()) |>
+    filter(!is.na(t), t != "")
 }
+
+wbt_cln <- clean_unseen(wbt_cln)
+bbe_cln <- clean_unseen(bbe_cln)
 ```
 
-```{r}
-# --- Apply text cleaning to both ---
-wbt_cln <- clean_punc(wbt_cln)
-bbe_cln <- clean_punc(bbe_cln)
+*Extra text for word embeddings: ASV and YLT*
 
-wbt_cln <- clean_caps(wbt_cln)
-bbe_cln <- clean_caps(bbe_cln)
+The cross-validation experiment trains word vectors on Bible text without using labels. ASV and YLT supply extra text for that. They are never classified, so they are not aligned verse by verse; they only go through the shared cleaning, after removing digits (ASV appends Psalm headings such as "Psalm 4") and empty rows.
+
+```{r}
+clean_corpus <- function(df) {
+  df |>
+    mutate(t = str_remove_all(t, "\\d+")) |>
+    select(id, b, c, v, t) |>
+    clean_unseen()
+}
+
+asv_cln <- clean_corpus(asv_raw)
+ylt_cln <- clean_corpus(ylt_raw)
 ```
 
-*Remove missing verses from bbe*
+*Check the output*
+
+These checks stop the render if anything that was cleaned above creeps back in.
 
 ```{r}
-bbe <- bbe_cln |>
-  filter(t != "" & !is.na(t))
+check_text <- function(t) {
+  stopifnot(
+    !any(is.na(t) | t == ""),
+    !any(str_detect(t, if (keep_case) "[^A-Za-z ]" else "[^a-z ]")), # only letters and spaces remain
+    !any(str_detect(t, "\\s{2,}|^\\s|\\s$"))
+  )
+}
+
+all_splits <- bind_rows(train = train, val = val, test = test, .id = "split")
+
+walk(list(all_splits$t, wbt_cln$t, bbe_cln$t, asv_cln$t, ylt_cln$t), check_text)
+
+stopifnot(
+  all(count(all_splits, id)$n == 2),                    # every verse has KJV + WEB
+  all(count(all_splits, id, version)$n == 1),
+  all(count(distinct(all_splits, id, split), id)$n == 1), # no verse in two splits
+  !any(c(empty_ids, identical_ids) %in% all_splits$id)
+)
+
+# Folds cover exactly train + validation, each verse once, and never split a group
+stopifnot(
+  setequal(cv_folds$id, c(train$id, val$id)),
+  !anyDuplicated(cv_folds$id),
+  !any(cv_folds$id %in% test$id),
+  all(count(distinct(cv_folds, grp, fold), grp)$n == 1)
+)
+
+# No text appears in more than one split
+shared_texts <- all_splits |>
+  distinct(split, t) |>
+  count(t) |>
+  filter(n > 1)
+stopifnot(nrow(shared_texts) == 0)
+
+all_splits |>
+  distinct(split, id) |>
+  count(split) |>
+  mutate(pct = n / sum(n))
+
+# Share of each book's verses in the training split (should all be close to 80%)
+all_splits |>
+  distinct(split, id, b) |>
+  summarise(train_share = mean(split == "train"), .by = b) |>
+  pull(train_share) |>
+  summary()
 ```
 
-*Save files*
+*Save files for modelling*
 
 ```{r}
-bbe |> write_csv('../data/processed/bbe_cln.csv')
-wbt_cln |> write_csv('../data/processed/wbt_cln.csv')
-```
+# The case-preserving variant goes to its own folder so the default data is untouched
+out_dir <- here("data", if (keep_case) "processed_case" else "processed")
+dir.create(out_dir, showWarnings = FALSE)
 
-```{r}
-d_bibles <- read_csv('../data/processed/d_bibles.csv')
+all_splits |> write_csv(file.path(out_dir, "d_bibles.csv"))
+train |> write_csv(file.path(out_dir, "d_trn.csv"))
+val |> write_csv(file.path(out_dir, "d_val.csv"))
+test |> write_csv(file.path(out_dir, "d_test.csv"))
+cv_folds |> write_csv(file.path(out_dir, "folds.csv"))
 
-identical_verses <- d_bibles |>
-  pivot_wider(names_from = v, values_from = t) |>
-  filter(KJV == WEB)
-
-nrow(identical_verses)
-identical_verses
+wbt_cln |> write_csv(file.path(out_dir, "wbt_cln.csv"))
+bbe_cln |> write_csv(file.path(out_dir, "bbe_cln.csv"))
+asv_cln |> write_csv(file.path(out_dir, "asv_cln.csv"))
+ylt_cln |> write_csv(file.path(out_dir, "ylt_cln.csv"))
 ```
