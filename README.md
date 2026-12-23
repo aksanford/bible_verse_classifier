@@ -118,7 +118,8 @@ Not reliably. Keeping capitals gained 0.45 points with the original cleaning, mo
 │   ├── architectures.py # phase 3 variants: avg+max pooling, CNN, BiGRU, extra regularization
 │   ├── pretrained.py  # pretrained word vectors (GloVe, fastText, Bible word2vec)
 │   ├── embedding_cv.py # phase 2 runner: learned vs pretrained embeddings
-│   └── hf.py          # phase 4: fine-tuning transformers on one fold, resumable
+│   ├── hf.py          # phase 4: fine-tuning transformers on one fold, resumable
+│   └── versions_cv.py # seven-version CNN: data without shared wording, network, scoring
 ├── scripts/
 │   ├── train.py           # train the paper's original network and report test metrics
 │   ├── case_experiment.py # capitalization / punctuation experiment (10 seeds)
@@ -126,6 +127,7 @@ Not reliably. Keeping capitals gained 0.45 points with the original cleaning, mo
 │   ├── tune_nbsvm.py, tune_cnn.py  # phase 5 tuning
 │   ├── ensemble_cv.py     # phase 5: combine models from their out-of-fold predictions
 │   ├── train_final_cnn.py  # final model: tuned CNN on all non-test data, one test look
+│   ├── tune_versions_cnn.py, train_versions_cnn.py, versions_linear.py  # seven-version models
 │   └── export_app_model.py # export a model + verse table for the app
 ├── app/               # Shiny app (Shinylive: runs in the browser, deployed to GitHub Pages)
 │   ├── app.py, style.css
@@ -139,6 +141,7 @@ Not reliably. Keeping capitals gained 0.45 points with the original cleaning, mo
 │   └── colab/                       # Colab notebooks for the embedding and transformer phases
 ├── tests/             # unit tests for data loading, folds, baselines and the app runtime
 ├── docs/experiment_results.md  # full results: cleaning, capitalization, cross-validation
+├── docs/seven_versions.md      # work in progress: telling seven versions apart
 ├── docs/experiment_plan.md     # design of the cross-validation experiment
 ├── docs/figures/      # figures used in this README
 ├── docs/results/      # per-run results (capitalization experiments, cv/ for cross-validation)
