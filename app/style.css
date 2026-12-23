@@ -1,14 +1,12 @@
-/* KJV or WEB? Quiet, bookish styling: warm paper, ink text, two muted accents. */
+/* Quiet, bookish styling: warm paper, ink text, one muted color per version.
+   Version colors come from versions.json as [data-version="KJV"] { --c: ... }, added by app.py. */
 :root {
   --paper: #fbfaf7;
   --card: #ffffff;
   --ink: #23211d;
   --muted: #6e695f;
   --rule: #e6e1d6;
-  --kjv: #8b3a45;      /* oxblood */
-  --kjv-rgb: 139, 58, 69;
-  --web: #33628f;      /* slate blue */
-  --web-rgb: 51, 98, 143;
+  --link: #33628f;
   --serif: "Source Serif 4", Georgia, "Times New Roman", serif;
   --sans: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
 }
@@ -16,7 +14,7 @@
 html, body { background: var(--paper); color: var(--ink); }
 body { font-family: var(--sans); font-size: 15px; line-height: 1.55; }
 .container { max-width: 1080px; padding: 0 1.25rem 3rem; }
-a { color: var(--web); text-underline-offset: 2px; }
+a { color: var(--link); text-underline-offset: 2px; }
 
 /* Masthead */
 .masthead { padding: 2.75rem 0 1.25rem; border-bottom: 1px solid var(--rule); margin-bottom: .25rem; }
@@ -25,6 +23,8 @@ a { color: var(--web); text-underline-offset: 2px; }
 .model-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .9rem; font-size: .88rem; color: var(--muted); }
 .model-name { color: var(--ink); font-weight: 600; }
 .pill { border: 1px solid var(--rule); border-radius: 999px; padding: 0 .55rem; font-size: .75rem; letter-spacing: .04em; text-transform: uppercase; }
+
+.banner { border: 1px solid #dcc48f; background: #faf3e0; border-radius: 6px; padding: .6rem .9rem; margin: 1rem 0 0; font-size: .88rem; }
 
 /* Tabs */
 .nav-underline { border-bottom: 1px solid var(--rule); gap: 1.75rem; margin-bottom: 1.75rem; }
@@ -49,6 +49,7 @@ textarea.form-control { font-family: var(--serif); font-size: 1.08rem; line-heig
 /* Reference heading and cards */
 .ref { font-family: var(--serif); font-weight: 600; font-size: 1.55rem; margin: 0 0 1rem; }
 .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.25rem; align-items: start; }
+.verse-grid { --min: max(300px, calc((100% - (var(--cols) - 1) * 1.25rem) / var(--cols))); display: grid; grid-template-columns: repeat(auto-fit, minmax(var(--min), 1fr)); gap: 1.25rem; align-items: start; }
 .vcard { background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: 1.25rem 1.4rem 1.3rem; }
 .card-head { display: flex; align-items: center; gap: .6rem; margin-bottom: .75rem; }
 .edition { color: var(--muted); font-size: .85rem; }
@@ -61,24 +62,30 @@ textarea.form-control { font-family: var(--serif); font-size: 1.08rem; line-heig
 .vcard .card-head + .scripture + .eyebrow, .vcard .words + .eyebrow { margin-top: 1.1rem; }
 
 .tag { font-size: .74rem; font-weight: 600; letter-spacing: .06em; padding: .08rem .45rem; border-radius: 4px; color: #fff; }
-.tag.kjv { background: var(--kjv); } .tag.web { background: var(--web); }
+.tag[data-version] { background: var(--c); }
 .verdict { display: flex; align-items: center; gap: .65rem; margin-bottom: .55rem; }
 .conf { font-size: 1.02rem; }
 .outcome { font-size: .85rem; margin-left: auto; }
-.outcome.ok { color: #3c6e47; } .outcome.bad { color: #9a4a2c; }
+.outcome.ok { color: #3c6e47; } .outcome.bad { color: #9a4a2c; } .outcome.same { color: var(--muted); }
 
 .bar { display: flex; gap: 2px; height: 8px; }
 .bar .seg { min-width: 0; }
-.bar .seg.kjv { background: var(--kjv); border-radius: 4px 0 0 4px; }
-.bar .seg.web { background: var(--web); border-radius: 0 4px 4px 0; }
+.bar .seg { background: var(--c); }
+.bar .seg:first-child { border-radius: 4px 0 0 4px; }
+.bar .seg:last-child { border-radius: 0 4px 4px 0; }
 .bar-labels { display: flex; justify-content: space-between; font-size: .78rem; color: var(--muted); margin-top: .3rem; font-variant-numeric: tabular-nums; }
+/* Three or more versions: one labelled bar each */
+.prob-rows { display: grid; grid-template-columns: max-content 1fr max-content; gap: .3rem .7rem; align-items: center; font-size: .82rem; font-variant-numeric: tabular-nums; }
+.prob-rows .track { height: 8px; background: #f2efe8; border-radius: 4px; overflow: hidden; }
+.prob-rows .fill { height: 100%; background: var(--c); border-radius: 0 4px 4px 0; }
+.prob-rows .value { text-align: right; color: var(--muted); }
+.prob-rows .top { font-weight: 600; color: var(--ink); }
 .note { color: var(--muted); font-size: .85rem; margin: .4rem 0 0; }
 
 /* Word influence */
 .words { line-height: 2.05; font-family: var(--serif); font-size: 1.02rem; }
 .w { padding: .1rem .28rem; border-radius: 4px; white-space: nowrap; cursor: default; }
-.w[data-side="kjv"] { background: rgba(var(--kjv-rgb), var(--a)); }
-.w[data-side="web"] { background: rgba(var(--web-rgb), var(--a)); }
+.w[data-version] { background: color-mix(in srgb, var(--c) calc(var(--a) * 100%), transparent); }
 .w.unk { background: none; color: var(--muted); border-bottom: 1px dashed #b3ab9c; border-radius: 0; }
 .key { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .6rem; margin-top: 1.25rem; font-size: .9rem; }
 .key .w { font-family: var(--serif); }

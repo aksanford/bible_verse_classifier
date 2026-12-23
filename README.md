@@ -284,10 +284,11 @@ The full write-up is in the accompanying paper.
 │   └── export_app_model.py # export a model + verse table for the app
 ├── app/               # Shiny app (Shinylive: runs in the browser, deployed to GitHub Pages)
 │   ├── app.py, style.css
+│   ├── versions.json, versions.py  # name, year and color of each version the app can show
 │   ├── models.py      # NumPy runtime for linear n-gram models and Keras CNN/pooling networks
 │   ├── textclean.py   # the R cleaning rules, for text typed into the app
 │   ├── model/         # the exported model (model.json, weights, vocabulary)
-│   └── data/          # KJV/WEB verse text with held-out and final-model predictions
+│   └── data/          # verse text with held-out and final-model predictions
 ├── notebooks/
 │   ├── 01_train_and_tune.ipynb      # tuning, seed/split stability, validation results, CV baselines
 │   ├── 02_model_diagnostics.ipynb   # what the model learned, calibration, unseen versions
@@ -331,10 +332,27 @@ pip install -e ".[analysis,dev]"
    python scripts/export_app_model.py --name "Tuned CNN" --status final --unseal-test \
        --metric "test accuracy" 0.9381 --metric "5-fold cross-validated accuracy" 0.9338 \
        keras models/final_cnn/final_cnn.keras --oof docs/results/cv/oof/cnn_28_*.csv.gz
-   shiny run app/app.py                 # preview locally (pip install shiny)
+   shiny run app/app.py                 # preview locally (pip install -e ".[app]")
    ```
    `export_app_model.py nbsvm` exports a linear n-gram model instead.
    The export checks that the app's NumPy runtime matches the original model on every verse and that the Python cleaning matches R's. Test verses are listed without predictions until `--unseal-test` is passed. The `app` workflow publishes the app to GitHub Pages with [Shinylive](https://shiny.posit.co/py/docs/shinylive.html) on pushes to `main` that touch `app/`.
+
+### Using the app with more versions
+
+The app is a general Bible version classifier. It takes its versions from the exported model, so a model of three or more versions needs no change to the app code: the title text, cards, probability bars, word shading, examples and About page all follow the model's `classes`. The app bundled here still runs the KJV/WEB CNN.
+
+1. **Check the version list.** `app/versions.json` already has all seven versions from the dataset. Any other version needs an entry there (name, year, color, sample verse), a raw file in `data/raw/`, and rows in `all_versions.csv`.
+2. **Train.** `load_version_splits(["KJV", "WEB", "ASV"])` in `data.py` returns the same train/val/test verses for any set of versions, leaving out the `repeats_test` verses. Save an end-to-end Keras model as `train_final_cnn.py` does (string input, softmax output), with a `metrics.json` next to it that lists the versions in output order: `{"classes": ["KJV", "WEB", "ASV"]}`. For held-out predictions, give `--oof` files with `id`, `version`, `fold` and one `p_<version>` column per version (`cv.oof_frame` writes only `p_KJV` so far). The network can use Embedding, Conv1D, pooling, Concatenate, Dense and Dropout layers.
+3. **Export and look at it locally**, without touching the bundled app:
+   ```bash
+   python scripts/export_app_model.py --out-dir outputs/preview --name "New CNN" \
+       keras models/new_cnn/model.keras --oof outputs/new_cnn/oof_*.csv.gz
+   APP_BUNDLE=outputs/preview shiny run app/app.py    # PowerShell: $env:APP_BUNDLE="outputs/preview"; shiny run app/app.py
+   ```
+   Until `--status final` is passed, the app says that its model is a stand-in, and test verses stay unscored without `--unseal-test`. To see the layout before a model exists, `nbsvm --versions KJV WEB ASV BBE` in place of the `keras ...` part fits a quick linear stand-in.
+4. **Publish** by exporting without `--out-dir`, with `--status final`, and merging to `main`.
+
+Some verses read exactly the same in two versions once cleaned, which caps the accuracy any model can reach. KJV and Webster (WBT) share 38 % of their verses and KJV and ASV 13 %; every other pair is under 10 %. The app marks these verses and does not count them as misses.
 
 Run the tests with `pytest`.
 

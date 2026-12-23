@@ -11,7 +11,9 @@ kinds are supported, so the final model can be swapped in by re-exporting it:
   pooling, Concatenate, Dense and Dropout layers (the original network and the
   phase 3/5 CNNs), evaluated layer by layer.
 
-Every model takes cleaned text (see ``textclean.py``) and returns P(KJV).
+Every model takes cleaned text (see ``textclean.py``) and returns one
+probability per version, in the order of ``classes`` in ``model.json``. Any
+number of versions from two up works.
 """
 
 from __future__ import annotations
@@ -32,32 +34,46 @@ from textclean import clean
 # --------------------------------------------------------------------------- #
 @dataclass
 class Explanation:
-    p_kjv: float
+    """One prediction, and what each word contributes to it.
+
+    ``influence`` is the predicted version's log-odds lost when the word is
+    deleted: above 0 the word supports the prediction, below 0 it pulls away
+    from it. ``toward`` is the version each word pulls to: the predicted one,
+    or else the version that loses the most probability without the word.
+    """
+
+    classes: list[str]
+    p: np.ndarray  # one probability per class
     words: list[str]  # cleaned words, in order
     known: list[bool]  # whether the model has a feature / vocabulary entry for the word
-    p_kjv_without: np.ndarray  # P(KJV) with each word deleted
-    influence: np.ndarray  # log-odds of KJV lost when the word is deleted (> 0: pushes toward KJV)
+    p_without: np.ndarray  # (words, classes) probabilities with each word deleted
+    influence: np.ndarray
+    toward: list[str]
     truncated: bool  # text longer than the model reads
 
     @property
     def label(self) -> str:
-        return "KJV" if self.p_kjv >= 0.5 else "WEB"
+        return self.classes[int(self.p.argmax())]
 
     @property
     def confidence(self) -> float:
-        return max(self.p_kjv, 1 - self.p_kjv)
+        return float(self.p.max())
 
 
-def _logit(p: np.ndarray) -> np.ndarray:
-    p = np.clip(p, 1e-7, 1 - 1e-7)
-    return np.log(p / (1 - p))
+def _log_softmax(s: np.ndarray) -> np.ndarray:
+    return s - np.logaddexp.reduce(s, axis=1, keepdims=True)
+
+
+def _log_odds(s: np.ndarray, k: int) -> np.ndarray:
+    return s[:, k] - np.logaddexp.reduce(np.delete(s, k, axis=1), axis=1)
 
 
 class AppModel:
-    """Base class: subclasses implement ``p_kjv`` and ``is_known``."""
+    """Base class: subclasses implement ``scores`` and ``is_known``."""
 
     def __init__(self, spec: dict):
         self.spec = spec
+        self.classes: list[str] = list(spec["classes"])
         self.max_words: int | None = None
 
     # Shown in the interface
@@ -69,29 +85,45 @@ class AppModel:
     def display(self) -> dict:
         return self.spec["display"]
 
-    def p_kjv(self, cleaned: Sequence[str]) -> np.ndarray:
+    def scores(self, cleaned: Sequence[str]) -> np.ndarray:
+        """(texts, classes) scores whose softmax is the model's probabilities.
+
+        Working before the softmax keeps ``log_odds`` from saturating.
+        """
         raise NotImplementedError
 
     def is_known(self, word: str) -> bool:
         raise NotImplementedError
 
-    def log_odds(self, cleaned: Sequence[str]) -> np.ndarray:
-        """log(P(KJV) / P(WEB)); subclasses compute it before squashing, so it doesn't saturate."""
-        return _logit(np.asarray(self.p_kjv(cleaned), dtype=np.float64))
+    def probs(self, cleaned: Sequence[str]) -> np.ndarray:
+        """(texts, classes) probabilities."""
+        return np.exp(_log_softmax(self.scores(cleaned)))
+
+    def log_odds(self, cleaned: Sequence[str], k: int) -> np.ndarray:
+        """log(P(class k) / P(any other class))."""
+        return _log_odds(self.scores(cleaned), k)
 
     def explain(self, text: str) -> Explanation:
         """Predict ``text`` and score each word by deleting it (leave-one-out)."""
         words = clean(text).split()
         n = len(words) if self.max_words is None else min(len(words), self.max_words)
         variants = [" ".join(words)] + [" ".join(words[:i] + words[i + 1 :]) for i in range(n)]
-        z = self.log_odds(variants)
-        p = 1 / (1 + np.exp(-z))
+        s = self.scores(variants)
+        p = np.exp(_log_softmax(s))
+        top = int(p[0].argmax())
+        z = _log_odds(s, top)
+        influence = z[0] - z[1:]
+        gain = p[0] - p[1:]  # probability each version owes to the word
+        gain[:, top] = -np.inf
+        toward = [self.classes[top if infl >= 0 else int(g.argmax())] for infl, g in zip(influence, gain)]
         return Explanation(
-            p_kjv=float(p[0]),
+            classes=self.classes,
+            p=p[0],
             words=words[:n],
             known=[self.is_known(w) for w in words[:n]],
-            p_kjv_without=p[1:],
-            influence=z[0] - z[1:],
+            p_without=p[1:],
+            influence=influence,
+            toward=toward,
             truncated=n < len(words),
         )
 
@@ -103,8 +135,15 @@ class LinearNgramModel(AppModel):
     """Reproduces scikit-learn's word n-gram vectorizers followed by a linear model.
 
     Features: binary or raw counts (optionally ``1 + log(tf)``), times an
-    optional IDF vector, optionally L2-normalised. Score: ``x @ coef + intercept``,
-    turned into P(KJV) with ``sigmoid(score_scale * score)``.
+    optional IDF vector, optionally L2-normalised. Decision values are
+    ``score_scale * (x @ coef + intercept)``, turned into probabilities by ``link``:
+
+    * ``sigmoid``: two classes, one decision value, in favour of the first class;
+    * ``softmax``: one value per class (multinomial logistic regression);
+    * ``ovr``: one value per class from separate one-vs-rest classifiers, whose
+      sigmoids are rescaled to sum to 1 (as scikit-learn does).
+
+    ``coef`` is ``(features,)`` for ``sigmoid`` and ``(features, classes)`` otherwise.
     """
 
     def __init__(self, spec: dict, weights: dict[str, np.ndarray], vocab: list[str]):
@@ -117,9 +156,15 @@ class LinearNgramModel(AppModel):
         self.sublinear_tf = f.get("sublinear_tf", False)
         self.norm = f.get("norm")
         self.score_scale = float(spec.get("score_scale", 1.0))
+        self.link = spec.get("link", "sigmoid")
+        if self.link not in ("sigmoid", "softmax", "ovr"):
+            raise ValueError(f"Unsupported link {self.link!r}")
         self.index = {g: i for i, g in enumerate(vocab)}
-        self.coef = weights["coef"].astype(np.float64)
-        self.intercept = float(weights["intercept"])
+        self.coef = weights["coef"].reshape(len(vocab), -1).astype(np.float64)
+        self.intercept = weights["intercept"].reshape(-1).astype(np.float64)
+        expected = 1 if self.link == "sigmoid" else len(self.classes)
+        if self.coef.shape[1] != expected or (self.link == "sigmoid" and len(self.classes) != 2):
+            raise ValueError(f"{self.link} model with {self.coef.shape[1]} outputs does not fit classes {self.classes}")
         self.idf = weights["idf"].astype(np.float64) if "idf" in weights else None
 
     def _ngrams(self, text: str) -> list[str]:
@@ -127,7 +172,7 @@ class LinearNgramModel(AppModel):
         lo, hi = self.ngram_range
         return [" ".join(toks[i : i + n]) for n in range(lo, hi + 1) for i in range(len(toks) - n + 1)]
 
-    def _score(self, text: str) -> float:
+    def _decision(self, text: str) -> np.ndarray:
         counts: dict[int, int] = {}
         for g in self._ngrams(text):
             j = self.index.get(g)
@@ -145,13 +190,13 @@ class LinearNgramModel(AppModel):
             x = x * self.idf[idx]
         if self.norm == "l2":
             x = x / np.sqrt((x**2).sum())
-        return float(x @ self.coef[idx] + self.intercept)
+        return x @ self.coef[idx] + self.intercept
 
-    def log_odds(self, cleaned: Sequence[str]) -> np.ndarray:
-        return np.array([self._score(t) for t in cleaned], dtype=np.float64) * self.score_scale
-
-    def p_kjv(self, cleaned: Sequence[str]) -> np.ndarray:
-        return 1 / (1 + np.exp(-self.log_odds(cleaned)))
+    def scores(self, cleaned: Sequence[str]) -> np.ndarray:
+        z = np.array([self._decision(t) for t in cleaned]).reshape(len(cleaned), -1) * self.score_scale
+        if self.link == "sigmoid":
+            return np.hstack([z, np.zeros_like(z)])
+        return -np.logaddexp(0, -z) if self.link == "ovr" else z  # ovr: log(sigmoid(z))
 
     def is_known(self, word: str) -> bool:
         return word in self.index
@@ -195,7 +240,6 @@ class KerasGraphModel(AppModel):
         super().__init__(spec)
         self.seq_length = int(spec["seq_length"])
         self.max_words = self.seq_length
-        self.kjv = spec["classes"].index("KJV")
         self.index = {w: i for i, w in enumerate(vocab) if i > 1}  # 0 = padding, 1 = unknown
         self.layers = spec["layers"]
         self.w = {k: v.astype(np.float32) for k, v in weights.items()}
@@ -208,7 +252,7 @@ class KerasGraphModel(AppModel):
         return ids
 
     def forward(self, ids: np.ndarray, logits: bool = False) -> np.ndarray:
-        """Run the graph; with ``logits`` the last layer's softmax is skipped (two-class output only)."""
+        """Run the graph; with ``logits`` the last layer's softmax is skipped."""
         out: dict[str, np.ndarray] = {}
         last = self.layers[-1]["name"]
         for layer in self.layers:
@@ -242,19 +286,15 @@ class KerasGraphModel(AppModel):
             out[name] = y
         return out[last]
 
-    def _batched(self, cleaned: Sequence[str], logits: bool) -> np.ndarray:
-        parts = [self.forward(self.vectorize(cleaned[i : i + 512]), logits) for i in range(0, len(cleaned), 512)]
-        return np.concatenate(parts) if parts else np.zeros((0, len(self.spec["classes"])))
-
-    def p_kjv(self, cleaned: Sequence[str]) -> np.ndarray:
-        return self._batched(cleaned, logits=False)[:, self.kjv]
-
-    def log_odds(self, cleaned: Sequence[str]) -> np.ndarray:
+    def scores(self, cleaned: Sequence[str]) -> np.ndarray:
+        """The logits, or log-probabilities if the network doesn't end in a softmax Dense layer."""
         last = self.layers[-1]
-        if len(self.spec["classes"]) != 2 or last["class_name"] != "Dense" or last["config"].get("activation") != "softmax":
-            return super().log_odds(cleaned)
-        z = self._batched(cleaned, logits=True).astype(np.float64)
-        return z[:, self.kjv] - z[:, 1 - self.kjv]
+        softmax = last["class_name"] == "Dense" and last["config"].get("activation") == "softmax"
+        parts = [self.forward(self.vectorize(cleaned[i : i + 512]), logits=softmax) for i in range(0, len(cleaned), 512)]
+        out = np.concatenate(parts).astype(np.float64) if parts else np.zeros((0, len(self.classes)))
+        if out.shape[1] != len(self.classes):
+            raise ValueError(f"The network has {out.shape[1]} outputs but the model lists {len(self.classes)} classes")
+        return out if softmax else np.log(np.clip(out, 1e-7, None))
 
     def is_known(self, word: str) -> bool:
         return word in self.index

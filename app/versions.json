@@ -1,0 +1,44 @@
+{
+  "KJV": {
+    "name": "King James Version",
+    "year": "1769",
+    "color": "#8b3a45",
+    "sample": "For God so loved the world, that he gave his only begotten Son, that whosoever believeth in him should not perish, but have everlasting life."
+  },
+  "WEB": {
+    "name": "World English Bible",
+    "year": "2020",
+    "color": "#33628f",
+    "sample": "For God so loved the world, that he gave his one and only Son, that whoever believes in him should not perish, but have eternal life."
+  },
+  "ASV": {
+    "name": "American Standard Version",
+    "year": "1901",
+    "color": "#906a21",
+    "sample": "For God so loved the world, that he gave his only begotten Son, that whosoever believeth on him should not perish, but have eternal life."
+  },
+  "BBE": {
+    "name": "Bible in Basic English",
+    "year": "1941",
+    "color": "#228466",
+    "sample": "For God had such love for the world that he gave his only Son, so that whoever has faith in him may not come to destruction but have eternal life."
+  },
+  "DBY": {
+    "name": "Darby Bible",
+    "year": "1890",
+    "color": "#642284",
+    "sample": "For God so loved the world, that he gave his only-begotten Son, that whosoever believes on him may not perish, but have life eternal."
+  },
+  "YLT": {
+    "name": "Young's Literal Translation",
+    "year": "1862",
+    "color": "#385107",
+    "sample": "for God did so love the world, that His Son -- the only begotten -- He gave, that every one who is believing in him may not perish, but may have life age-during."
+  },
+  "WBT": {
+    "name": "Webster's Bible",
+    "year": "1833",
+    "color": "#9a59be",
+    "sample": "For God so loved the world, that he gave his only-begotten Son, that whoever believeth in him, should not perish, but have everlasting life."
+  }
+}
