@@ -20,6 +20,10 @@ dependencies = [
     "seaborn",
 ]
 
+[project.urls]
+Repository = "https://github.com/aksanford/bible_verse_classifier"
+Demo = "https://aksanford.github.io/bible_verse_classifier/"
+
 [project.optional-dependencies]
 analysis = ["umap-learn", "jupyter"]
 embeddings = ["gensim"]
