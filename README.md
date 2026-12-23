@@ -200,7 +200,11 @@ These runs were compared with B0ES because phase 2 had not finished when phase 3
 
 | Model | CV accuracy (SD) | Rule-undecided |
 |---|---|---|
-| Fine-tuned MacBERTh (phase 4, 1 seed) | **94.69 %** (0.33) | |
+| NB-SVM + MacBERTh, probabilities averaged | **95.55 %** (0.38) | 94.40 % |
+| NB-SVM + CNN + MacBERTh, weighted (weights picked on the other folds) | 95.56 % (0.36) | 94.40 % |
+| NB-SVM + CNN + MacBERTh, probabilities averaged | 95.36 % (0.35) | 94.15 % |
+| CNN + MacBERTh, probabilities averaged | 95.18 % (0.27) | 93.92 % |
+| Fine-tuned MacBERTh (phase 4, 1 seed) | 94.69 % (0.33) | 93.30 % |
 | NB-SVM + tuned CNN, probabilities averaged (2 CNN seeds) | 94.52 % (0.28) | 93.09 % |
 | NB-SVM + tuned CNN, probabilities averaged (1 CNN seed) | 94.47 % (0.27) | 93.03 % |
 | Tuned NB-SVM (L3tuned): word 1–4 grams + character 2–5 grams | 93.92 % (0.30) | 92.32 % |
@@ -209,9 +213,11 @@ These runs were compared with B0ES because phase 2 had not finished when phase 3
 - **The NB-SVM gains 0.29 points from tuning** (a 144-setting grid), mostly from adding character n-grams. Choosing the setting for each fold on the other four folds only gives 93.87 %, so the tuning is not overfitting the folds.
 - **The CNN gains 0.43 points from tuning** (40 Optuna trials; the top 3 confirmed with a second seed). Eleven trials landed within 0.3 points of the best, so it looks close to its ceiling. Early-stopping patience 4 or 6 gave identical results to patience 2: the tuned CNN's hold-out loss never improves after epoch 2 or 3.
 - **Averaging the NB-SVM and CNN beats either alone on every fold** (+0.55 points over the NB-SVM). The two disagree on 5.3 % of verses and split those about evenly. Equal weights are best, and stacking adds nothing.
-- **Still to do:** combining MacBERTh with the NB-SVM and CNN (its out-of-fold predictions are on Google Drive), choosing the final model, and scoring it once on the sealed test set.
+- **Averaging the NB-SVM and MacBERTh is the best result so far: 95.55 %.** It beats MacBERTh alone on every fold (+0.76 to +1.07 points) and the NB-SVM + CNN average on every fold (+0.91 to +1.12). Equal weights are best and stacking adds nothing.
+- **The CNN adds nothing once MacBERTh is in.** A three-way equal average (95.36 %) is worse than the pair, and the weights chosen on the other folds give the CNN only 0.1, for 95.56 %, within noise of the pair. MacBERTh's caveats above (learning rate picked on fold 1, one seed) carry over.
+- **Still to do:** choosing the final model and scoring it once on the sealed test set.
 
-Per-fold results: [`phase0_results.csv`](docs/results/cv/phase0_results.csv), [`phase1_results.csv`](docs/results/cv/phase1_results.csv), [`phase2_results.csv`](docs/results/cv/phase2_results.csv), [`phase3_results.csv`](docs/results/cv/phase3_results.csv), [`phase4_results.csv`](docs/results/cv/phase4_results.csv) and the `phase5_*` files in `docs/results/cv/`. Reproduce with `python scripts/cv_experiment.py` (add `--runs B0ES I1full I1min2 I2bigram I3char` for phase 1, or `--runs A1avgmax A2cnn A3bigru T1reg` for phase 3). The phases that need large downloads or a GPU (pretrained word vectors, transformer fine-tuning) run on Google Colab with [`notebooks/colab/`](notebooks/colab/); they save to Google Drive after every fold and resume after a dropped session.
+Per-fold results: [`phase0_results.csv`](docs/results/cv/phase0_results.csv), [`phase1_results.csv`](docs/results/cv/phase1_results.csv), [`phase2_results.csv`](docs/results/cv/phase2_results.csv), [`phase3_results.csv`](docs/results/cv/phase3_results.csv), [`phase4_results.csv`](docs/results/cv/phase4_results.csv) and the `phase5_*` files in `docs/results/cv/`. Out-of-fold predictions of the tuned NB-SVM, tuned CNN and MacBERTh are in [`docs/results/cv/oof/`](docs/results/cv/oof/); rebuild the ensembles with `python scripts/ensemble_cv.py --nbsvm docs/results/cv/oof --cnn docs/results/cv/oof --macberth docs/results/cv/oof`. Reproduce with `python scripts/cv_experiment.py` (add `--runs B0ES I1full I1min2 I2bigram I3char` for phase 1, or `--runs A1avgmax A2cnn A3bigru T1reg` for phase 3). The phases that need large downloads or a GPU (pretrained word vectors, transformer fine-tuning) run on Google Colab with [`notebooks/colab/`](notebooks/colab/); they save to Google Drive after every fold and resume after a dropped session.
 
 ## Approach
 

@@ -1,6 +1,6 @@
 # Experiment plan: best accuracy on held-out verses
 
-Andrew Sanford, December 2026. Status: phases 0 to 4 complete; phase 5 partly done (NB-SVM and CNN tuned, NB-SVM + CNN ensemble); final model not yet chosen; test set sealed.
+Andrew Sanford, December 2026. Status: phases 0 to 4 complete; phase 5 partly done (NB-SVM and CNN tuned; ensembles with MacBERTh); final model not yet chosen; test set sealed.
 
 ## Summary
 
@@ -95,11 +95,14 @@ MacBERTh is the best single model and beats the NB-SVM + CNN average by 0.17 poi
 
 | Model | CV accuracy (SD) | Notes |
 | --- | --- | --- |
+| NB-SVM + MacBERTh, averaged | **95.55%** (0.38) | best so far; beats MacBERTh alone (+0.76 to +1.07) and NB-SVM + CNN on all 5 folds; equal weights best, stacking no better |
+| NB-SVM + CNN + MacBERTh | 95.56% weighted (CNN weight 0.1), 95.36% equal average | the CNN adds nothing once MacBERTh is in |
+| CNN + MacBERTh, averaged | 95.18% (0.27) | |
 | NB-SVM + tuned CNN, averaged | 94.47% (0.27), 94.52% with 2 CNN seeds | beats NB-SVM on all 5 folds; equal weights best, stacking no better |
 | Tuned NB-SVM (L3tuned) | 93.92% (0.30) | word 1–4 + char 2–5 grams, min count 2, α 0.5, C 1; leave-one-fold-out selection 93.87% |
 | Tuned CNN (A2tuned) | 93.38% (0.25) | 40 Optuna trials, top 3 confirmed with a 2nd seed; patience 4 or 6 identical to 2 |
 
-Not done yet: tuning the other linear models, combining MacBERTh with the others (its OOF files are on Google Drive), the shortlist confirmation, and the final model and its single test-set score.
+Not done yet: tuning the other linear models, the shortlist confirmation, and the final model and its single test-set score.
 
 ## Evaluation design
 
