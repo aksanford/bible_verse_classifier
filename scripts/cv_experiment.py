@@ -10,6 +10,7 @@ Runs (see docs/experiment_plan.md for the full plan):
     B0       original network and settings, fixed 8 epochs (seeded)
     B0ES     original network with early stopping (seeded; phase 1 reference)
     L1-L3    linear baselines (deterministic)
+    L3tuned  phase 5: NB-SVM with the settings chosen by scripts/tune_nbsvm.py
     R1-R3    shortcut baselines (deterministic)
     I1full   phase 1: whole training vocabulary instead of the 10k cap
     I1min2   phase 1: whole vocabulary minus words seen once in training
