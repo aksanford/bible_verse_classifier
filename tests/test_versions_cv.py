@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 from bible_verse_classifier.versions_cv import (
-    PAD_MARGIN, build_vocab, ceiling_all_rows, encode_texts, length_bucketed_batches, load_version_pool, score, training_rows,
+    PAD_MARGIN, build_vocab, ceiling_all_rows, encode_texts, length_bucketed_batches, load_version_pool, score, training_rows, verse_batches,
 )
 
 HEADER = "id,b,c,v,split,fold,grp,repeats_test,version,t\n"
@@ -43,17 +43,30 @@ def test_encoding_and_batches():
     assert sorted(np.concatenate(batches).tolist()) == list(range(103))
 
 
+def test_verse_batches_keep_versions_together():
+    ids = np.repeat(np.arange(30), 3)[np.random.default_rng(1).permutation(90)]
+    batches = verse_batches(ids, ids % 5 + 1, 12, np.random.default_rng(0))
+    assert sorted(np.concatenate(batches).tolist()) == list(range(90))
+    assert all(np.unique(ids[b], return_counts=True)[1].tolist() == [3] * (len(b) // 3) for b in batches)
+
+
 def test_score_counts_shared_wording_separately():
     part = pd.DataFrame({"text": ["a", "b", "c", "c"], "version": ["KJV", "WBT", "KJV", "WBT"], "unique": [True, True, False, False]})
     s = score(part, np.array([[0.9, 0.1], [0.2, 0.8], [0.6, 0.4], [0.6, 0.4]]), ["KJV", "WBT"])
     assert (s["acc_unique"], s["acc_all"], s["any_match"], s["macro"]) == (1.0, 0.75, 1.0, 1.0)
 
 
-def test_network_ignores_the_amount_of_padding():
-    pytest.importorskip("tensorflow")
-    from bible_verse_classifier.versions_cv import DEFAULTS, build_network
+@pytest.mark.parametrize("pooling", ["max", "avg", "both"])
+def test_network_ignores_the_amount_of_padding(pooling):
+    tf = pytest.importorskip("tensorflow")
+    from bible_verse_classifier.versions_cv import DEFAULTS, as_text_model, build_network, predict
 
-    model = build_network(20, 3, {**DEFAULTS, "embedding_dim": 8, "filters": 8, "kernels": "1-3-5"})
-    X = np.zeros((4, 60), dtype=np.int32)
-    X[:, :12] = np.random.default_rng(0).integers(1, 20, (4, 12))
-    np.testing.assert_allclose(model.predict_on_batch(X), model.predict_on_batch(X[:, : 12 + PAD_MARGIN]), atol=1e-6)
+    vocab = [f"w{i}" for i in range(18)]
+    p = {**DEFAULTS, "embedding_dim": 8, "filters": 8, "kernels": "1-3-5", "pooling": pooling, "skip": 1, "context": 1}
+    model = build_network(len(vocab) + 2, 3, p)
+    rng = np.random.default_rng(0)
+    texts = [" ".join(rng.choice(vocab, n)) for n in (3, 12, 40, 95)]
+    X = encode_texts(texts, vocab)
+    full = model.predict_on_batch(X)
+    np.testing.assert_allclose(predict(model, X, batch_size=1), full, atol=1e-6)
+    np.testing.assert_allclose(as_text_model(model, vocab, p).predict(tf.constant(texts), verbose=0), full, atol=1e-6)

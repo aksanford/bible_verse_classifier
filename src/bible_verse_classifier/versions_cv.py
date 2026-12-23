@@ -13,10 +13,10 @@ above all), and no model can say which version such a verse came from. So
   separately, next to the best score any model could reach on all rows.
 
 Verses average 27 words but are padded to 100, so training batches verses of
-similar length together and pads each batch only as far as needed. With global
-max pooling the network's output does not depend on the amount of padding as
-long as ``PAD_MARGIN`` padding tokens follow the verse, so this changes the speed
-and not the model.
+similar length together and pads each batch only as far as needed. Beyond
+``PAD_MARGIN`` padding tokens every further position is the same, so max pooling
+ignores it and :func:`fixed_length_average` can account for it exactly: this
+changes the speed and not the model.
 """
 
 from __future__ import annotations
@@ -40,11 +40,16 @@ DEFAULTS = {
     "embedding_dim": 128,
     "filters": 256,
     "kernels": "3-5",
+    "pooling": "max",  # "max", "avg" or "both"
+    "skip": 0,  # 1: the pooled features also feed the output layer directly, past the dense layer
     "dense_units": 64,
     "dropout": 0.4,
     "spatial_dropout": 0.0,
+    "word_dropout": 0.0,  # share of training words replaced by the unknown-word token, redrawn every epoch
+    "context": 0,  # 1: a first Conv1D of width 3 whose output is added to the embeddings as extra channels
     "learning_rate": 4.26e-4,
     "batch_size": 64,
+    "by_verse": 0,  # 1: all versions of a verse go in the same batch, so a batch contrasts wording, not content
     "min_count": 1,
     "label_smoothing": 0.0,
     "decay_epochs": 0,  # > 0: cosine decay to zero over this many epochs, which is also the epoch limit
@@ -112,28 +117,60 @@ def trimmed(X: np.ndarray, lengths: np.ndarray, idx: np.ndarray) -> np.ndarray:
 # --------------------------------------------------------------------------- #
 # Network
 # --------------------------------------------------------------------------- #
-def build_network(vocab_size: int, num_classes: int, p: Mapping, steps_per_epoch: int = 1):
-    """Embedding -> parallel Conv1D + global max pooling -> Dense -> softmax."""
+def fixed_length_average(seq_length: int = config.SEQ_LENGTH, name: str | None = None):
+    """Average over ``seq_length`` positions, for input that was padded less than that.
+
+    The positions cut off by :func:`trimmed` all equal one well inside the
+    padding, so the result is what ``GlobalAveragePooling1D`` gives on the full length.
+    """
+    from tensorflow import keras
+
+    class FixedLengthAverage(keras.layers.Layer):
+        def call(self, x):
+            n = keras.ops.shape(x)[1]
+            missing = keras.ops.cast(seq_length - n, x.dtype)
+            return (keras.ops.sum(x, axis=1) + missing * x[:, -(PAD_MARGIN // 2)]) / seq_length
+
+        def compute_output_shape(self, shape):
+            return shape[0], shape[2]
+
+    return FixedLengthAverage(name=name)
+
+
+def build_network(vocab_size: int, num_classes: int, p: Mapping, steps_per_epoch: int = 1, seq_length: int | None = None):
+    """Embedding -> parallel Conv1D + global pooling -> Dense -> softmax.
+
+    With ``seq_length`` the input length is fixed and only standard Keras layers
+    are used; without it, input may be padded to any length (see :func:`trimmed`).
+    The weights are the same either way.
+    """
     from tensorflow import keras
     from tensorflow.keras import layers
 
     kernels = [int(k) for k in str(p["kernels"]).split("-")]
     if 2 * max(kernels) > PAD_MARGIN:
         raise ValueError(f"kernels {kernels} need a larger PAD_MARGIN")
-    inp = keras.Input(shape=(None,), dtype="int32")
+    inp = keras.Input(shape=(seq_length,), dtype="int32")
     x = layers.Embedding(vocab_size, p["embedding_dim"], name="embedding")(inp)
     if p["spatial_dropout"]:
         x = layers.SpatialDropout1D(p["spatial_dropout"], name="spatial_dropout")(x)
-    pooled = [
-        layers.GlobalMaxPooling1D(name=f"pool_{k}")(
-            layers.Conv1D(p["filters"], k, activation="relu", padding="same", name=f"conv_{k}")(x)
-        )
-        for k in kernels
-    ]
-    x = layers.Concatenate(name="pool")(pooled) if len(pooled) > 1 else pooled[0]
+    if p["context"]:
+        around = layers.Conv1D(p["embedding_dim"], 3, activation="relu", padding="same", name="context")(x)
+        x = layers.Concatenate(name="embedding_context")([x, around])
+    pooled = []
+    for k in kernels:
+        h = layers.Conv1D(p["filters"], k, activation="relu", padding="same", name=f"conv_{k}")(x)
+        if p["pooling"] in ("max", "both"):
+            pooled.append(layers.GlobalMaxPooling1D(name=f"max_{k}")(h))
+        if p["pooling"] in ("avg", "both"):
+            average = layers.GlobalAveragePooling1D(name=f"avg_{k}") if seq_length else fixed_length_average(name=f"avg_{k}")
+            pooled.append(average(h))
+    features = layers.Concatenate(name="pool")(pooled) if len(pooled) > 1 else pooled[0]
+    x = features
     if p["dense_units"]:
-        x = layers.Dropout(p["dropout"], name="pool_dropout")(x) if p.get("pool_dropout") else x
         x = layers.Dense(p["dense_units"], activation="relu", name="dense")(x)
+        if p["skip"]:
+            x = layers.Concatenate(name="skip")([x, features])
     x = layers.Dropout(p["dropout"], name="dropout")(x)
     model = keras.Model(inp, layers.Dense(num_classes, activation="softmax", name="output")(x))
 
@@ -157,6 +194,15 @@ def length_bucketed_batches(lengths: np.ndarray, batch_size: int, rng: np.random
         chunk = chunk[np.argsort(lengths[chunk], kind="stable")]
         batches += [chunk[i : i + batch_size] for i in range(0, len(chunk), batch_size)]
     return [batches[i] for i in rng.permutation(len(batches))]
+
+
+def verse_batches(verse_ids: np.ndarray, lengths: np.ndarray, batch_size: int, rng: np.random.Generator) -> list[np.ndarray]:
+    """Batches of about ``batch_size`` rows holding every version of each of their verses, similar lengths together."""
+    order = np.argsort(verse_ids, kind="stable")
+    verses = np.split(order, np.flatnonzero(np.diff(verse_ids[order])) + 1)
+    longest = np.array([lengths[v].max() for v in verses])
+    per_batch = max(1, round(batch_size * len(verses) / len(verse_ids)))
+    return [np.concatenate([verses[i] for i in b]) for b in length_bucketed_batches(longest, per_batch, rng)]
 
 
 def predict(model, X: np.ndarray, batch_size: int = 512) -> np.ndarray:
@@ -207,8 +253,15 @@ def fit_network(train_part: pd.DataFrame, versions: Sequence[str], p: Mapping, s
 
     best, best_weights, history = np.inf, None, []
     for epoch in range(1, (p["decay_epochs"] or max_epochs) + 1):
-        for idx in length_bucketed_batches(lengths, p["batch_size"], rng):
-            step(trimmed(X, lengths, idx), Y[idx])
+        if p["by_verse"]:
+            batches = verse_batches(fit_part["id"].to_numpy(), lengths, p["batch_size"], rng)
+        else:
+            batches = length_bucketed_batches(lengths, p["batch_size"], rng)
+        for idx in batches:
+            xb = trimmed(X, lengths, idx)
+            if p["word_dropout"]:
+                xb = np.where((rng.random(xb.shape) < p["word_dropout"]) & (xb != 0), 1, xb).astype(np.int32)
+            step(xb, Y[idx])
         prob = predict(model, Xe)
         loss = float(-np.log(np.clip((prob * Ye).sum(axis=1), 1e-7, 1)).mean())
         history.append({"epoch": epoch, "es_loss": loss, "es_acc": float((prob.argmax(1) == Ye.argmax(1)).mean())})
@@ -225,14 +278,16 @@ def fit_network(train_part: pd.DataFrame, versions: Sequence[str], p: Mapping, s
     return model, vocab, info
 
 
-def as_text_model(model, vocab: Sequence[str], seq_length: int = config.SEQ_LENGTH):
-    """Wrap a trained network so it takes strings, for saving and for the app export."""
+def as_text_model(model, vocab: Sequence[str], p: Mapping, seq_length: int = config.SEQ_LENGTH):
+    """The trained network as a model that takes strings, for saving and for the app export."""
     import tensorflow as tf
     from tensorflow import keras
 
+    net = build_network(len(vocab) + 2, model.output_shape[-1], {**DEFAULTS, **p}, seq_length=seq_length)
+    net.set_weights(model.get_weights())
     vectorizer = keras.layers.TextVectorization(vocabulary=list(vocab), output_mode="int", output_sequence_length=seq_length)
     text = keras.Input(shape=(1,), dtype=tf.string)
-    return keras.Model(text, model(vectorizer(text)))
+    return keras.Model(text, net(vectorizer(text)))
 
 
 # --------------------------------------------------------------------------- #
