@@ -1,0 +1,18 @@
+task,run,model,lr,fold,seed,val_acc,stage,best_step,train_seconds,predict_seconds_per_1000,n_params,note
+F1_lr2e-05_fold1_seed62095,F1,google-bert/bert-base-uncased,2e-05,1,62095,0.9403,screening,,,,,earlier Colab session; val_acc from the summary table (4 decimals)
+F1_lr3e-05_fold1_seed62095,F1,google-bert/bert-base-uncased,3e-05,1,62095,0.9413,screening,,,,,earlier Colab session; val_acc from the summary table (4 decimals)
+F1_lr5e-05_fold1_seed62095,F1,google-bert/bert-base-uncased,5e-05,1,62095,0.9374,screening,,,,,earlier Colab session; val_acc from the summary table (4 decimals)
+F2_lr2e-05_fold1_seed62095,F2,FacebookAI/roberta-base,2e-05,1,62095,0.9317515573470135,screening,1854.0,426.6,0.913,124647170.0,
+F2_lr3e-05_fold1_seed62095,F2,FacebookAI/roberta-base,3e-05,1,62095,0.9318431659948699,screening,1854.0,443.6,0.893,124647170.0,
+F2_lr5e-05_fold1_seed62095,F2,FacebookAI/roberta-base,5e-05,1,62095,0.9387138145840968,screening,3090.0,605.6,0.898,124647170.0,
+F3_lr2e-05_fold1_seed62095,F3,emanjavacas/MacBERTh,2e-05,1,62095,0.9454928545254672,screening,2472.0,484.8,0.864,109082882.0,
+F3_lr3e-05_fold1_seed62095,F3,emanjavacas/MacBERTh,3e-05,1,62095,0.9486075485525833,screening,2472.0,473.5,0.914,109082882.0,
+F3_lr5e-05_fold1_seed62095,F3,emanjavacas/MacBERTh,5e-05,1,62095,0.9414620740197874,screening,1236.0,323.0,0.94,109082882.0,
+F1_lr3e-05_fold2_seed62095,F1,google-bert/bert-base-uncased,3e-05,2,62095,0.9343744358187398,full_cv,1228.0,330.1,0.916,109483778.0,best-checkpoint reload skipped LayerNorm weights (see README)
+F1_lr3e-05_fold3_seed62095,F1,google-bert/bert-base-uncased,3e-05,3,62095,0.9437614678899082,full_cv,2468.0,485.7,0.928,109483778.0,best-checkpoint reload skipped LayerNorm weights (see README)
+F1_lr3e-05_fold4_seed62095,F1,google-bert/bert-base-uncased,3e-05,4,62095,0.9418943533697632,full_cv,1854.0,425.7,0.923,109483778.0,best-checkpoint reload skipped LayerNorm weights (see README)
+F1_lr3e-05_fold5_seed62095,F1,google-bert/bert-base-uncased,3e-05,5,62095,0.9405330882352941,full_cv,2476.0,568.9,0.983,109483778.0,best-checkpoint reload skipped LayerNorm weights (see README)
+F3_lr3e-05_fold2_seed62095,F3,emanjavacas/MacBERTh,3e-05,2,62095,0.9424083769633508,full_cv,2456.0,485.0,0.994,109082882.0,
+F3_lr3e-05_fold3_seed62095,F3,emanjavacas/MacBERTh,3e-05,3,62095,0.9497247706422018,full_cv,2468.0,484.4,0.915,109082882.0,
+F3_lr3e-05_fold4_seed62095,F3,emanjavacas/MacBERTh,3e-05,4,62095,0.9493624772313297,full_cv,2472.0,490.3,0.891,109082882.0,
+F3_lr3e-05_fold5_seed62095,F3,emanjavacas/MacBERTh,3e-05,5,62095,0.9442095588235294,full_cv,2476.0,485.3,0.883,109082882.0,
