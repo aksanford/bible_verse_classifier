@@ -1,6 +1,6 @@
 # Experiment plan: best accuracy on held-out verses
 
-Andrew Sanford, December 2026. Status: phases 0 to 3 complete; phase 4 running; phase 5 not started.
+Andrew Sanford, December 2026. Status: phases 0 to 4 complete; phase 5 partly done (NB-SVM and CNN tuned; ensembles with MacBERTh); final model not yet chosen; test set sealed.
 
 ## Summary
 
@@ -81,7 +81,28 @@ In 12 of the 60 fine-tuned or from-scratch runs, training stopped after epoch 1 
 
 The CNN and BiGRU both clear the selection rule against B0ES, gaining about 2 points from local word order, and both are steadier across runs. The CNN beats the BiGRU by 0.37 points (+0.06 to +0.67) and is about 3 times faster (75 s vs 224 s per run), so the CNN is the ground-up family taken into phase 5 tuning. Avg + max pooling just clears the rule but is well behind the CNN. T1 regularization does not help on top of early stopping. The CNN stops early (best epoch 2 on average) and is still about 0.7 points below the untuned NB-SVM on every fold.
 
-**Phases 4 and 5 (not yet reported).** As of December 19: phase 4 (fine-tuned transformers) is running in Colab. Phase 5 (tuning, shortlist and ensemble) waits for those. Each phase's results will be added here as it finishes, then the final model is scored once on the sealed test set.
+**Phase 4 (fine-tuned transformers) is done.** Colab T4, one seed, early stopping on the grouped 10% hold-out; each model screened on fold 1 at lr 2e-5 / 3e-5 / 5e-5, then the best two models on 5 folds at 3e-5.
+
+| Run | Model | CV accuracy (SD) | vs tuned NB-SVM (per fold) | Fold-1 screening |
+| --- | --- | --- | --- | --- |
+| F3 | MacBERTh | 94.69% (0.33) | +0.77 (5 / 5 folds) | 94.55 / 94.86 / 94.15% |
+| F1 | BERT-base uncased | 94.04% (0.36) | +0.12 (3 / 5) | 94.03 / 94.13 / 93.74% |
+| F2 | RoBERTa-base | screening only | | 93.18 / 93.18 / 93.87% |
+
+MacBERTh is the best single model and beats the NB-SVM + CNN average by 0.17 points (5 / 5 folds). Caveats: the learning rate was picked on fold 1 (folds 2–5 alone: 94.64%); one seed; MacBERTh's historical pretraining corpus may contain the KJV (unchecked); BERT folds 2–5 were scored with LayerNorm weights left at their last-step values because the Trainer's best-checkpoint reload skipped the old `gamma`/`beta` keys (fixed in `hf.py` by reloading with `from_pretrained`), so F1 is approximate. ModernBERT (F2b) and bert_1760_1900 (F3b) were not run.
+
+**Phase 5 (tuning and ensembles), in progress.**
+
+| Model | CV accuracy (SD) | Notes |
+| --- | --- | --- |
+| NB-SVM + MacBERTh, averaged | **95.55%** (0.38) | best so far; beats MacBERTh alone (+0.76 to +1.07) and NB-SVM + CNN on all 5 folds; equal weights best, stacking no better |
+| NB-SVM + CNN + MacBERTh | 95.56% weighted (CNN weight 0.1), 95.36% equal average | the CNN adds nothing once MacBERTh is in |
+| CNN + MacBERTh, averaged | 95.18% (0.27) | |
+| NB-SVM + tuned CNN, averaged | 94.47% (0.27), 94.52% with 2 CNN seeds | beats NB-SVM on all 5 folds; equal weights best, stacking no better |
+| Tuned NB-SVM (L3tuned) | 93.92% (0.30) | word 1–4 + char 2–5 grams, min count 2, α 0.5, C 1; leave-one-fold-out selection 93.87% |
+| Tuned CNN (A2tuned) | 93.38% (0.25) | 40 Optuna trials, top 3 confirmed with a 2nd seed; patience 4 or 6 identical to 2 |
+
+Not done yet: tuning the other linear models, the shortlist confirmation, and the final model and its single test-set score.
 
 ## Evaluation design
 

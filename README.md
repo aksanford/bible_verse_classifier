@@ -183,9 +183,41 @@ So the network keeps its learned embeddings, and pretrained word vectors drop ou
 
 These runs were compared with B0ES because phase 2 had not finished when phase 3 ran; since phase 2 found no gain from pretrained vectors, B0ES is still the right reference.
 
-**Phases 4 and 5** (fine-tuned transformers, then tuning and the final ensemble) are in progress. Their results will be added here as each finishes, and the final model will then be scored once on the sealed test set.
+**Phase 4: fine-tuned transformers.** Pretrained transformers fine-tuned on Colab (T4 GPU), with early stopping on the same grouped 10 % hold-out of each training fold, one seed (62095). Each model was screened on fold 1 at learning rates 2e-5, 3e-5 and 5e-5, and the two best models ran all 5 folds at their best rate (3e-5 for both).
 
-Per-fold results: [`phase0_results.csv`](docs/results/cv/phase0_results.csv), [`phase1_results.csv`](docs/results/cv/phase1_results.csv), [`phase2_results.csv`](docs/results/cv/phase2_results.csv) and [`phase3_results.csv`](docs/results/cv/phase3_results.csv) in `docs/results/cv/`. Reproduce with `python scripts/cv_experiment.py` (add `--runs B0ES I1full I1min2 I2bigram I3char` for phase 1, or `--runs A1avgmax A2cnn A3bigru T1reg` for phase 3). The phases that need large downloads or a GPU (pretrained word vectors, transformer fine-tuning) run on Google Colab with [`notebooks/colab/`](notebooks/colab/); they save to Google Drive after every fold and resume after a dropped session.
+| Run | Model | CV accuracy (SD) | vs tuned NB-SVM | Wins | Fold-1 screening (2e-5 / 3e-5 / 5e-5) |
+|---|---|---|---|---|---|
+| F3 | [MacBERTh](https://huggingface.co/emanjavacas/MacBERTh) (BERT-base pretrained on English from 1450 to 1950) | **94.69 %** (0.33) | +0.77 | 5 / 5 | 94.55 / 94.86 / 94.15 % |
+| F1 | BERT-base uncased | 94.04 % (0.36) | +0.12 | 3 / 5 | 94.03 / 94.13 / 93.74 % |
+| F2 | RoBERTa-base | fold 1 only | | | 93.18 / 93.18 / 93.87 % |
+
+- **MacBERTh is the best single model so far.** It beats the tuned NB-SVM (below) on every fold, by 0.57 to 0.96 points, and edges out the NB-SVM + CNN average by 0.17 points (better on all 5 folds, by 0.04 to 0.34). A model pretrained on historical English beats the modern-English BERT by 0.65 points.
+- **Caveats.** The learning rate was chosen on fold 1, which is also in the mean; on folds 2 to 5 alone MacBERTh averages 94.64 %. Each model has one seed. MacBERTh's pretraining corpus includes early modern printed books, which may include the KJV itself; that is unlabelled exposure to the text, not label leakage, but it may favour it here and has not been checked.
+- **BERT's numbers are approximate.** When the Trainer reloaded BERT's best checkpoint on folds 2 to 5, it skipped the LayerNorm weights (the checkpoint stores them under the old `gamma`/`beta` names), so those layers kept their last-step values. MacBERTh and RoBERTa were not affected. `hf.py` now reloads the best checkpoint with `from_pretrained`, which maps the old names.
+- **Cost.** About 8 minutes per fold on a T4 and 109 million parameters, against seconds on a CPU for the NB-SVM. It cannot run in the in-browser app.
+
+**Phase 5: tuning and combining.** Every phase-5 number is on the same 5 folds.
+
+| Model | CV accuracy (SD) | Rule-undecided |
+|---|---|---|
+| NB-SVM + MacBERTh, probabilities averaged | **95.55 %** (0.38) | 94.40 % |
+| NB-SVM + CNN + MacBERTh, weighted (weights picked on the other folds) | 95.56 % (0.36) | 94.40 % |
+| NB-SVM + CNN + MacBERTh, probabilities averaged | 95.36 % (0.35) | 94.15 % |
+| CNN + MacBERTh, probabilities averaged | 95.18 % (0.27) | 93.92 % |
+| Fine-tuned MacBERTh (phase 4, 1 seed) | 94.69 % (0.33) | 93.30 % |
+| NB-SVM + tuned CNN, probabilities averaged (2 CNN seeds) | 94.52 % (0.28) | 93.09 % |
+| NB-SVM + tuned CNN, probabilities averaged (1 CNN seed) | 94.47 % (0.27) | 93.03 % |
+| Tuned NB-SVM (L3tuned): word 1–4 grams + character 2–5 grams | 93.92 % (0.30) | 92.32 % |
+| Tuned CNN (A2tuned): 256 filters of width 3 and 5, lr 4.3e-4 | 93.38 % (0.25) | 91.77 % |
+
+- **The NB-SVM gains 0.29 points from tuning** (a 144-setting grid), mostly from adding character n-grams. Choosing the setting for each fold on the other four folds only gives 93.87 %, so the tuning is not overfitting the folds.
+- **The CNN gains 0.43 points from tuning** (40 Optuna trials; the top 3 confirmed with a second seed). Eleven trials landed within 0.3 points of the best, so it looks close to its ceiling. Early-stopping patience 4 or 6 gave identical results to patience 2: the tuned CNN's hold-out loss never improves after epoch 2 or 3.
+- **Averaging the NB-SVM and CNN beats either alone on every fold** (+0.55 points over the NB-SVM). The two disagree on 5.3 % of verses and split those about evenly. Equal weights are best, and stacking adds nothing.
+- **Averaging the NB-SVM and MacBERTh is the best result so far: 95.55 %.** It beats MacBERTh alone on every fold (+0.76 to +1.07 points) and the NB-SVM + CNN average on every fold (+0.91 to +1.12). Equal weights are best and stacking adds nothing.
+- **The CNN adds nothing once MacBERTh is in.** A three-way equal average (95.36 %) is worse than the pair, and the weights chosen on the other folds give the CNN only 0.1, for 95.56 %, within noise of the pair. MacBERTh's caveats above (learning rate picked on fold 1, one seed) carry over.
+- **Still to do:** choosing the final model and scoring it once on the sealed test set.
+
+Per-fold results: [`phase0_results.csv`](docs/results/cv/phase0_results.csv), [`phase1_results.csv`](docs/results/cv/phase1_results.csv), [`phase2_results.csv`](docs/results/cv/phase2_results.csv), [`phase3_results.csv`](docs/results/cv/phase3_results.csv), [`phase4_results.csv`](docs/results/cv/phase4_results.csv) and the `phase5_*` files in `docs/results/cv/`. Out-of-fold predictions of the tuned NB-SVM, tuned CNN and MacBERTh are in [`docs/results/cv/oof/`](docs/results/cv/oof/); rebuild the ensembles with `python scripts/ensemble_cv.py --nbsvm docs/results/cv/oof --cnn docs/results/cv/oof --macberth docs/results/cv/oof`. Reproduce with `python scripts/cv_experiment.py` (add `--runs B0ES I1full I1min2 I2bigram I3char` for phase 1, or `--runs A1avgmax A2cnn A3bigru T1reg` for phase 3). The phases that need large downloads or a GPU (pretrained word vectors, transformer fine-tuning) run on Google Colab with [`notebooks/colab/`](notebooks/colab/); they save to Google Drive after every fold and resume after a dropped session.
 
 ## Approach
 
@@ -268,12 +300,13 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[analysis,dev]"
 ```
 
-1. **Get the data.** Download `t_kjv.csv`, `t_web.csv`, `t_bbe.csv`, `t_wbt.csv`, `t_asv.csv` and `t_ylt.csv` from the [Kaggle dataset](https://www.kaggle.com/datasets/oswinrh/bible) into `data/raw/`.
+1. **Get the data.** Download `t_kjv.csv`, `t_web.csv`, `t_bbe.csv`, `t_wbt.csv`, `t_asv.csv` and `t_ylt.csv` from the [Kaggle dataset](https://www.kaggle.com/datasets/oswinrh/bible) into `data/raw/`. Also copy `t_dby.csv` and `t_ylt.csv` from the archive's `bible_databases-master/` folder into `data/raw/bible_databases-master/` (the top-level copies of these two have verses damaged by spreadsheet software).
 2. **Clean and split (R).** You need R with the `tidyverse` (dplyr ≥ 1.1), `rsample` and `here` packages, plus Quarto.
    ```bash
    quarto render r/bible_clean.qmd
    ```
    This writes `d_bibles.csv`, `d_trn.csv`, `d_val.csv`, `d_test.csv`, `folds.csv`, `bbe_cln.csv` and `wbt_cln.csv` to `data/processed/`, plus `asv_cln.csv` and `ylt_cln.csv` (extra unlabelled text for training word vectors). The split uses a fixed seed (7392) and the folds another (2412). The revised cleaning changes the split, so to reproduce the paper's exact data use the script at commit `c2f7af8`.
+   It also writes all seven versions (KJV, WEB, ASV, BBE, DBY, WBT, YLT) aligned to the KJV verse ids, for future work: `all_versions.csv` (one row per verse and version) and `all_versions_wide.csv` (one row per verse, one column per version). Both carry the existing `split` and `fold` of each verse, so a verse in the test set stays a test verse in every version. Text is empty where a version has no matching verse. The Darby (DBY) source file contains a different, modern translation for the whole book of Judges, so DBY has no Judges.
    To also write the case-preserving variant to `data/processed_case/`, run `quarto render r/bible_clean.qmd -P keep_case:true`.
 3. **Compare models by cross-validation (Python).**
    ```bash

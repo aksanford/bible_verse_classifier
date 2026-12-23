@@ -473,6 +473,10 @@ clean_unseen <- function(df) {
     filter(!is.na(t), t != "")
 }
 
+# Kept with punctuation for the all-versions table further down
+wbt_punct <- wbt_cln
+bbe_punct <- bbe_cln
+
 wbt_cln <- clean_unseen(wbt_cln)
 bbe_cln <- clean_unseen(bbe_cln)
 ```
@@ -493,6 +497,224 @@ asv_cln <- clean_corpus(asv_raw)
 ylt_cln <- clean_corpus(ylt_raw)
 ```
 
+*All versions, aligned verse by verse*
+
+Everything above prepares the KJV/WEB task and is left as it is. This section builds a separate table for future work, with all seven versions (KJV, WEB, ASV, BBE, DBY, WBT, YLT) under the KJV verse ids. It uses no random numbers and changes none of the files above.
+
+**Source files.** In the Kaggle archive, spreadsheet software turned verses starting with `-` or `+` into `#NAME?` in the top-level `t_dby.csv` (72 verses) and `t_ylt.csv` (5 verses). The copies in the archive's `bible_databases-master/` folder still have the text, so those two are read from there. Their header row is unusable (`field` five times).
+
+```{r}
+read_intact <- function(file) {
+  read_csv(
+    here("data", "raw", "bible_databases-master", file),
+    skip = 1, col_names = c("id", "b", "c", "v", "t"), col_types = "iiiic"
+  )
+}
+
+dby_raw <- read_intact("t_dby.csv") # Darby Bible (1890)
+ylt_intact <- read_intact("t_ylt.csv")
+
+stopifnot(
+  !any(str_detect(c(dby_raw$t, ylt_intact$t), "#NAME")),
+  !anyDuplicated(dby_raw$id), !anyDuplicated(ylt_intact$id)
+)
+```
+
+**Version-specific markup.**
+
+-   **ASV** has each Psalm's title appended to the last verse of the Psalm before it ("... Psalm 4 For the Chief Musician ...").
+-   **DBY** has Psalm titles in `{...}`, and a mis-encoded `ù` in front of some occurrences of *God*. Its other marks (`*ye*`, `+God`, `[words]` supplied by the translator) are plain punctuation, which the shared cleaning removes. **All of Judges in this file is not Darby.** It is a modern translation with quotation marks and *LORD* where Darby always has *Jehovah* (the wording is that of the Revised Standard Version). Those verses are dropped, so DBY has no Judges.
+-   **YLT** writes a few numbers in Revelation as digits.
+
+```{r}
+asv_punct <- asv_raw |>
+  mutate(t = str_remove(t, "\\s*\\bPsalm \\d+\\b.*$"))
+
+dby_punct <- dby_raw |>
+  filter(b != 7) |>
+  mutate(t = t |> str_remove_all("\\{[^}]*\\}") |> str_remove_all("[^\\x00-\\x7F]"))
+
+ylt_punct <- ylt_intact |>
+  mutate(t = str_replace_all(t, c(
+    "\\b144\\b" = "a hundred forty four",
+    "\\b666\\b" = "six hundred sixty six",
+    "\\b12\\b" = "twelve"
+  )))
+```
+
+**Psalm titles.** The KJV and WEB files leave the titles out ("A Psalm of David, when he fled ..."), so they are removed everywhere. In WBT and YLT nothing marks where the title ends and the Psalm begins. The `{...}` headings in DBY say which Psalms have a title. For those, whole sentences are dropped from the start of verse 1, and the cut that leaves the text most similar to the KJV verse is kept. Reading through all the results showed three YLT Psalms cut in the wrong place, so their cuts are given by hand. The letter names that head each stanza of Psalm 119 (*ALEPH.*, *BETH.*, ...) are removed too.
+
+```{r}
+titled_psalms <- dby_raw |>
+  filter(b == 19, v == 1, str_detect(t, "\\{")) |>
+  pull(c)
+
+# Psalm = number of title sentences, where the automatic cut is wrong
+ylt_title_sentences <- c("15" = 1, "58" = 3, "66" = 2)
+
+# Word stems for comparing versions: first five letters, one form for the divine name
+stems <- function(t) {
+  t |>
+    str_to_lower() |>
+    str_replace_all("jehovah|yahweh", "lord") |>
+    str_replace_all("[^a-z]+", " ") |>
+    str_squish() |>
+    str_split(" ") |>
+    map(\(w) unique(str_sub(w, 1, 5)))
+}
+
+jaccard <- function(x, y) length(intersect(x, y)) / length(union(x, y))
+
+drop_title <- function(t, kjv_t, n = NA) {
+  # Sentence ends: . ? ! or : and any closing quote, then an optional dash
+  starts <- str_locate_all(t, "[.?!:]'?\\s+(--\\s+)?")[[1]][, "end"] + 1
+  cuts <- str_sub(t, starts)
+  if (!is.na(n)) return(cuts[n])
+  score <- map_dbl(stems(cuts), \(s) jaccard(s, stems(kjv_t)[[1]]))
+  cuts[which.max(score)]
+}
+
+strip_psalm_titles <- function(df, title_sentences = c()) {
+  rows <- which(df$id %in% (19000001 + 1000 * titled_psalms))
+  kjv_t <- kjv_cln$t[match(df$id[rows], kjv_cln$id)]
+  n <- title_sentences[as.character(df$id[rows] %/% 1000 %% 1000)]
+  if (is.null(n)) n <- rep(NA, length(rows))
+  df$t[rows] <- pmap_chr(list(df$t[rows], kjv_t, n), drop_title)
+  df$t[rows] <- str_squish(df$t[rows])
+  df
+}
+
+strip_stanza_letters <- function(df) {
+  df |>
+    mutate(t = if_else(
+      id %/% 1000 == 19119 & id %% 8 == 19119001 %% 8,
+      str_remove(t, "^\\W*(?!Oh?\\b)[A-Za-z]+\\.'?\\s+"),
+      t
+    ))
+}
+
+wbt_punct <- strip_psalm_titles(wbt_punct)
+ylt_punct <- strip_psalm_titles(ylt_punct, ylt_title_sentences)
+```
+
+**Verse numbering.** WBT and BBE were moved to KJV ids above. What is left are places where a version draws a verse boundary elsewhere, or orders two verses differently. They were found by comparing each verse with the KJV verses around it (see the check below), and each is moved to the KJV verse that has the same content. When two pieces land on one id they are joined in reading order. Where a version puts two KJV verses into one, the second id has no text for that version.
+
+```{r}
+verse_moves <- bind_rows(
+  # Follow manuscripts without the "three in heaven" sentence of 1 John 5:7
+  tibble(version = c("ASV", "BBE"), from = 62005007, to = 62005006),
+  tibble(version = c("DBY", "WEB"), from = 62005007, to = 62005008),
+  # Philippians 1:16-17 in the opposite order
+  expand_grid(version = c("ASV", "BBE", "DBY"), tibble(from = c(50001016, 50001017), to = c(50001017, 50001016))),
+  # Matthew 23:13-14 in the opposite order
+  tibble(version = "WEB", from = c(40023013, 40023014), to = c(40023014, 40023013)),
+  # Isaiah 64: BBE verse 1 holds KJV 1-2, so the rest of the chapter is one behind
+  tibble(version = "BBE", from = 23064002:23064011, to = from + 1),
+  # Daniel 10: BBE verse 18 holds KJV 18-19
+  tibble(version = "BBE", from = 27010019:27010020, to = from + 1),
+  # YLT verse boundaries: Genesis 8:15-17, Genesis 18:10-14, Psalm 73:3-4,
+  # Song of Solomon 2:1-2, John 8:1-2
+  tibble(
+    version = "YLT",
+    from = c(1008016, 1018011, 1018012, 1018013, 19073003, 22002001, 43008001),
+    to = c(1008017, 1018010, 1018011, 1018012, 19073004, 22002002, 43008002)
+  )
+)
+
+all_versions <- list(
+  KJV = kjv_cln, WEB = web_cln, ASV = asv_punct, BBE = bbe_punct,
+  DBY = dby_punct, WBT = wbt_punct, YLT = ylt_punct
+) |>
+  map(\(df) df |> select(id, t) |> strip_stanza_letters() |> clean_unseen()) |>
+  list_rbind(names_to = "version") |>
+  left_join(verse_moves, by = c("version", "id" = "from")) |>
+  arrange(version, id) |>
+  mutate(id = coalesce(to, id)) |>
+  summarise(t = str_flatten(t, " "), .by = c(version, id)) |>
+  filter(id %in% kjv_cln$id)
+```
+
+**Split and folds.** Each verse carries the split and fold it already has in the KJV/WEB data. Any model trained on more versions has to respect them: a verse in the test set is a test verse in every version. `split` is empty for the verses dropped from the KJV/WEB task (identical or empty there), and `fold` is also empty for test verses.
+
+```{r}
+verse_split <- bind_rows(train = train, val = val, test = test, .id = "split") |>
+  distinct(id, split) |>
+  left_join(cv_folds |> select(id, fold), by = "id")
+
+all_versions <- all_versions |>
+  left_join(verse_split, by = "id") |>
+  mutate(
+    b = id %/% 1000000, c = id %/% 1000 %% 1000, v = id %% 1000,
+    version = factor(version, levels = c("KJV", "WEB", "ASV", "BBE", "DBY", "WBT", "YLT"))
+  ) |>
+  select(id, b, c, v, split, fold, version, t) |>
+  arrange(id, version)
+
+all_versions_wide <- all_versions |>
+  pivot_wider(names_from = version, values_from = t)
+
+# Coverage: KJV verses without text in each version
+all_versions_wide |>
+  summarise(across(KJV:YLT, \(x) sum(is.na(x)))) |>
+  pivot_longer(everything(), names_to = "version", values_to = "missing_verses")
+
+cat("Verses present in all seven versions:", nrow(drop_na(all_versions_wide, KJV:YLT)), "\n")
+```
+
+**Alignment check.** Matching ids do not prove matching content, so every verse is also compared with the KJV text at its own id and at the two ids on either side. Shared words count more the rarer they are. A verse is suspect if a neighbour matches clearly better. A few single verses always are (lists of names and near-repeated verses), but a numbering shift would show up as a run of them in one chapter, and that stops the render.
+
+```{r}
+kjv_pos <- kjv_cln |> arrange(id) |> transmute(id, pos = row_number())
+
+tokens <- all_versions |>
+  inner_join(kjv_pos, by = "id") |>
+  select(version, pos, t) |>
+  mutate(t = str_replace_all(str_to_lower(t), "jehovah|yahweh", "lord")) |>
+  separate_longer_delim(t, " ") |>
+  transmute(version, pos, stem = str_sub(t, 1, 5)) |>
+  distinct()
+
+kjv_tokens <- tokens |> filter(version == "KJV") |> select(pos, stem)
+idf <- kjv_tokens |> count(stem) |> transmute(stem, w = log(nrow(kjv_pos) / n))
+
+weigh <- function(df) df |> left_join(idf, by = "stem") |> mutate(w = coalesce(w, log(nrow(kjv_pos))))
+kjv_total <- weigh(kjv_tokens) |> summarise(kjv_w = sum(w), .by = pos)
+other <- tokens |> filter(version != "KJV") |> weigh()
+other_total <- other |> summarise(own_w = sum(w), .by = c(version, pos))
+
+neighbour_scores <- map(-2:2, \(k) {
+  other |>
+    mutate(kjv = pos + k) |>
+    inner_join(kjv_tokens, by = c("kjv" = "pos", "stem")) |>
+    summarise(shared = sum(w), .by = c(version, pos, kjv)) |>
+    mutate(k = k)
+}) |>
+  list_rbind() |>
+  left_join(other_total, by = c("version", "pos")) |>
+  left_join(kjv_total, by = c("kjv" = "pos")) |>
+  mutate(score = shared / (own_w + kjv_w - shared))
+
+own_scores <- neighbour_scores |> filter(k == 0) |> select(version, pos, own = score)
+best_scores <- neighbour_scores |>
+  arrange(desc(score)) |>
+  distinct(version, pos, .keep_all = TRUE) |>
+  select(version, pos, best = score, best_pos = kjv)
+
+suspects <- best_scores |>
+  left_join(own_scores, by = c("version", "pos")) |>
+  mutate(own = coalesce(own, 0)) |>
+  filter(best > own + 0.1) |>
+  left_join(kjv_pos, by = "pos") |>
+  left_join(kjv_pos |> rename(best_id = id), by = c("best_pos" = "pos")) |>
+  select(version, id, best_id, own, best) |>
+  arrange(version, id)
+
+suspects |> count(version, name = "suspect_verses")
+
+shifted_chapters <- suspects |> count(version, chapter = id %/% 1000) |> filter(n >= 4)
+stopifnot(nrow(shifted_chapters) == 0)
+```
+
 *Check the output*
 
 These checks stop the render if anything that was cleaned above creeps back in.
@@ -508,7 +730,7 @@ check_text <- function(t) {
 
 all_splits <- bind_rows(train = train, val = val, test = test, .id = "split")
 
-walk(list(all_splits$t, wbt_cln$t, bbe_cln$t, asv_cln$t, ylt_cln$t), check_text)
+walk(list(all_splits$t, wbt_cln$t, bbe_cln$t, asv_cln$t, ylt_cln$t, all_versions$t), check_text)
 
 stopifnot(
   all(count(all_splits, id)$n == 2),                    # every verse has KJV + WEB
@@ -523,6 +745,14 @@ stopifnot(
   !anyDuplicated(cv_folds$id),
   !any(cv_folds$id %in% test$id),
   all(count(distinct(cv_folds, grp, fold), grp)$n == 1)
+)
+
+# The all-versions table has one row per KJV verse and carries the existing split and folds
+stopifnot(
+  setequal(all_versions_wide$id, kjv_cln$id),
+  all(count(all_versions, id, version)$n == 1),
+  setequal(filter(all_versions_wide, split == "test")$id, test$id),
+  setequal(filter(all_versions_wide, !is.na(fold))$id, cv_folds$id)
 )
 
 # No text appears in more than one split
@@ -562,4 +792,8 @@ wbt_cln |> write_csv(file.path(out_dir, "wbt_cln.csv"))
 bbe_cln |> write_csv(file.path(out_dir, "bbe_cln.csv"))
 asv_cln |> write_csv(file.path(out_dir, "asv_cln.csv"))
 ylt_cln |> write_csv(file.path(out_dir, "ylt_cln.csv"))
+
+# All seven versions: one row per verse and version, and one row per verse
+all_versions |> write_csv(file.path(out_dir, "all_versions.csv"), na = "")
+all_versions_wide |> write_csv(file.path(out_dir, "all_versions_wide.csv"), na = "")
 ```
