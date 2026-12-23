@@ -185,7 +185,7 @@ pip install -e ".[analysis,dev]"
 
 ### Using the app with more versions
 
-The app is a general Bible version classifier. It takes its versions from the exported model, so a model of three or more versions needs no change to the app code: the title text, verse pages, probability bars, word shading, examples, Results page (confusion matrix from the held-out predictions) and About page all follow the model's `classes`. The app bundled here still runs the KJV/WEB CNN.
+The app is a general Bible version classifier. It takes its versions from the exported model, so a model of three or more versions needs no change to the app code: the title text, verse pages, probability bars, word shading, examples, Results page (confusion matrix from the held-out predictions) and About page all follow the model's `classes`. The app bundled here runs a seven-version candidate: a tuned CNN with a phrase table, cross-validated but not yet scored on the test set.
 
 1. **Check the version list.** `app/versions.json` already has all seven versions from the dataset. Any other version needs an entry there (name, year, color, sample verse), a raw file in `data/raw/`, and rows in `all_versions.csv`.
 2. **Train.** `load_version_splits(["KJV", "WEB", "ASV"])` in `data.py` returns the same train/val/test verses for any set of versions, leaving out the `repeats_test` verses. Save an end-to-end Keras model as `train_final_cnn.py` does (string input, softmax output), with a `metrics.json` next to it that lists the versions in output order: `{"classes": ["KJV", "WEB", "ASV"]}`. For held-out predictions, give `--oof` files with `id`, `version`, `fold` and one `p_<version>` column per version (`cv.oof_frame` writes only `p_KJV` so far). The network can use Embedding, Conv1D, pooling, Concatenate, Dense and Dropout layers. It can also come with a phrase table (`phrases.txt` and `phrase_weights.npz`), whose weights are added to its logits.
@@ -195,7 +195,7 @@ The app is a general Bible version classifier. It takes its versions from the ex
        keras models/new_cnn/model.keras --oof outputs/new_cnn/oof_*.csv.gz
    APP_BUNDLE=outputs/preview shiny run app/app.py    # PowerShell: $env:APP_BUNDLE="outputs/preview"; shiny run app/app.py
    ```
-   `--half-precision` after `keras ...` halves the size of the weights, which helps with large vocabularies. Until `--status final` is passed, the app says that its model is a stand-in (or, with `--status candidate`, still being tuned), and test verses stay unscored without `--unseal-test`. To see the layout before a model exists, `nbsvm --versions KJV WEB ASV BBE` in place of the `keras ...` part fits a quick linear stand-in.
+   `--half-precision` after `keras ...` halves the size of the weights, which helps with large vocabularies. Until `--status final` is passed, the app says that its model is a stand-in (or, with `--status candidate`, tuned but not final), and test verses stay unscored without `--unseal-test`. To see the layout before a model exists, `nbsvm --versions KJV WEB ASV BBE` in place of the `keras ...` part fits a quick linear stand-in.
 4. **Publish** by exporting without `--out-dir`, with `--status final`, and merging to `main`.
 
 Some verses read exactly the same in two versions once cleaned, which caps the accuracy any model can reach. KJV and Webster (WBT) share 38 % of their verses and KJV and ASV 13 %; every other pair is under 10 %. The app marks these verses and does not count them as misses.

@@ -267,7 +267,7 @@ model_line = [ui.span("Model", class_="eyebrow inline"), ui.span(model.name, cla
 model_line += [ui.span(f"{100 * m['value']:.1f}% {m['label']}") for m in metrics]
 NOTICES = {
     "preview": "Preview: the model behind this page is a stand-in, so its predictions and scores are only placeholders.",
-    "candidate": "Work in progress: this model is still being tuned, and it has not been scored on the test set.",
+    "candidate": "Work in progress: this model is tuned but not final, and it has not been scored on the test set.",
 }
 if STATUS != "final":
     model_line.append(ui.span("preview" if STATUS == "preview" else "in progress", class_="pill"))

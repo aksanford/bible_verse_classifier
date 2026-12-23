@@ -123,13 +123,11 @@ def test_network_with_phrase_table_matches_keras(tmp_path):
 
 
 def test_explanation_points_the_right_way():
-    model = load_model(ROOT / "app" / "model")
-    ex = model.explain("And thou shalt say unto them")
-    infl = dict(zip(ex.words, ex.influence))
-    assert ex.label == "KJV"
-    assert infl["thou"] > 0 and infl["unto"] > 0
-    assert dict(zip(ex.words, ex.toward))["thou"] == "KJV"
-    assert len(ex.p_without) == len(ex.words) == 6
+    ex = load_model(ROOT / "app" / "model").explain("Yahweh said to them, You don't know")
+    assert ex.label == "WEB"
+    assert dict(zip(ex.words, ex.influence))["yahweh"] > 0
+    assert dict(zip(ex.words, ex.toward))["yahweh"] == "WEB"
+    assert len(ex.p_without) == len(ex.words) == 7
 
 
 def test_explanation_with_three_versions(tmp_path):
@@ -175,8 +173,8 @@ def _load_app(monkeypatch, bundle: Path | None) -> tuple:
 
 def test_app_loads_with_the_bundled_model(monkeypatch):
     module, page = _load_app(monkeypatch, None)
-    assert module.CODES == ["KJV", "WEB"]
-    assert "which of two" in page and "stand-in" not in page
+    assert module.CODES == json.loads((ROOT / "app" / "model" / "model.json").read_text())["classes"]
+    assert all(module.VERSIONS[c].name in page for c in module.CODES)
 
 
 def test_app_adapts_to_three_versions(monkeypatch, tmp_path):
