@@ -195,7 +195,7 @@ The app is a general Bible version classifier. It takes its versions from the ex
        keras models/new_cnn/model.keras --oof outputs/new_cnn/oof_*.csv.gz
    APP_BUNDLE=outputs/preview shiny run app/app.py    # PowerShell: $env:APP_BUNDLE="outputs/preview"; shiny run app/app.py
    ```
-   Until `--status final` is passed, the app says that its model is a stand-in (or, with `--status candidate`, still being tuned), and test verses stay unscored without `--unseal-test`. To see the layout before a model exists, `nbsvm --versions KJV WEB ASV BBE` in place of the `keras ...` part fits a quick linear stand-in.
+   `--half-precision` after `keras ...` halves the size of the weights, which helps with large vocabularies. Until `--status final` is passed, the app says that its model is a stand-in (or, with `--status candidate`, still being tuned), and test verses stay unscored without `--unseal-test`. To see the layout before a model exists, `nbsvm --versions KJV WEB ASV BBE` in place of the `keras ...` part fits a quick linear stand-in.
 4. **Publish** by exporting without `--out-dir`, with `--status final`, and merging to `main`.
 
 Some verses read exactly the same in two versions once cleaned, which caps the accuracy any model can reach. KJV and Webster (WBT) share 38 % of their verses and KJV and ASV 13 %; every other pair is under 10 %. The app marks these verses and does not count them as misses.
