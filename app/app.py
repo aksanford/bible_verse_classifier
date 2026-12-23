@@ -74,6 +74,9 @@ def confusion(unique_only: bool) -> np.ndarray:
 
 
 MISSES = find_misses()
+# Verses that read the same in n versions can be right 1 time in n at best.
+_cv = _scored & (verses["split"] != "test").to_numpy()
+CEILING = float((1 / (1 + verses.loc[_cv, "same_as"].str.split().str.len())).mean()) if _cv.any() else 1.0
 CONFUSION = {unique: confusion(unique) for unique in (True, False)}
 
 BOOKS = [
@@ -533,7 +536,8 @@ def server(input, output, session):
         boxes = [(unique if _shared.any() else everything, "of held-out verses identified correctly"
                   + (", leaving out shared wording" if _shared.any() else ""))]
         if _shared.any():
-            boxes.append((everything, "counting every verse, also those that read the same in two or more versions"))
+            boxes.append((everything, "counting every verse. Identical wording in two or more versions caps any model "
+                                      f"at {100 * CEILING:.1f}%"))
         boxes.append((1 / len(CODES), "expected from guessing at random"))
         return ui.div(*[ui.div(ui.div(f"{100 * v:.1f}%", class_="figure"), ui.div(label, class_="note"), class_="stat")
                         for v, label in boxes], class_="stats")

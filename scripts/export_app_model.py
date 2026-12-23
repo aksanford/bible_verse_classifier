@@ -191,6 +191,8 @@ def export_keras(args, train: pd.DataFrame, out: Path, display: dict):
     if net.output_shape[-1] != len(classes):
         raise SystemExit(f"The network has {net.output_shape[-1]} outputs but metrics.json lists classes {classes}")
     spec = {"type": "keras_graph", "seq_length": vcfg["output_sequence_length"], "classes": classes, "layers": layers}
+    if args.half_precision:
+        weights = {k: w.astype(np.float16) for k, w in weights.items()}
     np.savez_compressed(out / WEIGHTS, **weights)
     (out / VOCAB).write_text("\n".join(vectorizer.get_vocabulary()), encoding="utf-8")
     display.setdefault("name", "Neural network")
@@ -322,6 +324,8 @@ def main() -> None:
     ke = sub.add_parser("keras", help="export a saved end-to-end Keras model")
     ke.add_argument("model", type=Path)
     ke.add_argument("--oof", type=Path, nargs="+", help="out-of-fold prediction files from the CV experiment (cv.oof_frame format); several seeds are averaged; models of 3+ versions need a p_<version> column for each")
+    ke.add_argument("--half-precision", action="store_true",
+                    help="store the weights as 16-bit floats: half the download, probabilities within 0.001")
     ke.add_argument("--oof-run", help="keep only this run from --oof")
     args = parser.parse_args()
 
@@ -363,7 +367,7 @@ def main() -> None:
     app_model = load_model(model_dir)
     p_app = app_model.probs(list(verses.loc[scored, "text"]))
     diff = np.abs(p_app - original(list(verses.loc[scored, "text"]))).max()
-    assert diff < 1e-4, f"app runtime differs from the original model by {diff}"
+    assert diff < (1e-3 if getattr(args, "half_precision", False) else 1e-4), f"app runtime differs from the original model by {diff}"
     print(f"App runtime matches the original model (max |dP| = {diff:.1e})")
     p_cols = [f"p_{v}" for v in versions]
     own = verses.loc[scored, ["split", "version"]].join(pd.DataFrame(p_app, columns=p_cols, index=verses.index[scored]))

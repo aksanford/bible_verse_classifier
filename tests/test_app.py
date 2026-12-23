@@ -30,6 +30,7 @@ TEXTS = [
     "it happened that the people have gone",
 ] * 4
 LABELS = ["KJV", "WEB"] * 12
+SEQ = 40  # long enough for the runtime to cut padding
 PROBE = TEXTS[:6] + ["thou art a new sentence", ""]
 
 
@@ -61,16 +62,16 @@ def _keras_model(kind: str, n_classes: int):
     from tensorflow.keras import layers
 
     keras.utils.set_random_seed(0)
-    vec = layers.TextVectorization(max_tokens=50, output_sequence_length=12)
+    vec = layers.TextVectorization(max_tokens=50, output_sequence_length=SEQ)
     vec.adapt(np.asarray(TEXTS))
     vocab = vec.vocabulary_size()
     if kind == "avg":
         net = keras.Sequential(
-            [keras.Input(shape=(12,), dtype="int64"), layers.Embedding(vocab, 8), layers.GlobalAveragePooling1D(),
+            [keras.Input(shape=(SEQ,), dtype="int64"), layers.Embedding(vocab, 8), layers.GlobalAveragePooling1D(),
              layers.Dense(4, activation="relu"), layers.Dropout(0.4), layers.Dense(n_classes, activation="softmax")]
         )
     else:
-        inp = keras.Input(shape=(12,), dtype="int64")
+        inp = keras.Input(shape=(SEQ,), dtype="int64")
         emb = layers.Embedding(vocab, 8)(inp)
         branches = [layers.GlobalMaxPooling1D()(layers.Conv1D(6, k, activation="relu", padding=p)(emb))
                     for k, p in ((2, "same"), (3, "same"), (5, "valid"))]
@@ -90,11 +91,12 @@ def test_keras_export_matches_keras(tmp_path, kind, versions):
     (tmp_path / "metrics.json").write_text(json.dumps({"classes": versions}))
     out = tmp_path / "out"
     out.mkdir()
-    spec, original = export.export_keras(Namespace(model=path), None, out, {})
+    spec, original = export.export_keras(Namespace(model=path, half_precision=False), None, out, {})
     _finish(out, spec)
     model = load_model(out)
-    probe = TEXTS[:6] + ["unknown words only here", "and " * 20]
+    probe = TEXTS[:6] + ["unknown words only here", "and " * 60, "thou"]
     np.testing.assert_allclose(model.probs(probe), original(probe), atol=1e-5)
+    np.testing.assert_allclose(model.probs(["thou shalt"]), original(["thou shalt"]), atol=1e-5)  # most padding cut
     assert model.classes == versions
 
 

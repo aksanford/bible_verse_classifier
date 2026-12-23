@@ -243,16 +243,13 @@ class KerasGraphModel(AppModel):
         self.index = {w: i for i, w in enumerate(vocab) if i > 1}  # 0 = padding, 1 = unknown
         self.layers = spec["layers"]
         self.w = {k: v.astype(np.float32) for k, v in weights.items()}
-        # With max pooling, padding beyond the reach of the convolutions repeats the same values, so it can be cut.
-        kinds = {layer["class_name"] for layer in self.layers}
-        reach = sum(self.w[f"{l['name']}/0"].shape[0] for l in self.layers if l["class_name"] == "Conv1D")
-        self.spare_padding = None if "GlobalAveragePooling1D" in kinds else 2 * reach + 1
+        # Padding beyond the reach of the convolutions repeats the same values, so ``vectorize`` cuts it. Max
+        # pooling doesn't notice, and average pooling adds the cut positions back.
+        self.reach = sum(self.w[f"{l['name']}/0"].shape[0] for l in self.layers if l["class_name"] == "Conv1D")
 
     def vectorize(self, cleaned: Sequence[str]) -> np.ndarray:
         split = [text.split()[: self.seq_length] for text in cleaned]
-        length = self.seq_length
-        if self.spare_padding is not None:
-            length = min(length, max(map(len, split), default=0) + self.spare_padding)
+        length = min(self.seq_length, max(map(len, split), default=0) + 2 * self.reach + 1)
         ids = np.zeros((len(split), length), dtype=np.int64)
         for r, toks in enumerate(split):
             ids[r, : len(toks)] = [self.index.get(t, 1) for t in toks]
@@ -271,7 +268,8 @@ class KerasGraphModel(AppModel):
             elif kind == "Embedding":
                 y = w(0)[xs[0]]
             elif kind == "GlobalAveragePooling1D":
-                y = xs[0].mean(axis=1)
+                n, cut = xs[0].shape[1], self.seq_length - ids.shape[1]
+                y = (xs[0].sum(axis=1) + cut * xs[0][:, n - 1 - self.reach]) / (n + cut) if cut else xs[0].mean(axis=1)
             elif kind == "GlobalMaxPooling1D":
                 y = xs[0].max(axis=1)
             elif kind == "Conv1D":
