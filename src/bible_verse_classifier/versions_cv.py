@@ -53,6 +53,10 @@ DEFAULTS = {
     "min_count": 1,
     "label_smoothing": 0.0,
     "decay_epochs": 0,  # > 0: cosine decay to zero over this many epochs, which is also the epoch limit
+    "phrases": 0,  # 2 or 3: a direct weight per version for every word and phrase of up to this many words
+    "phrase_init": 0.0,  # start those weights at this multiple of their naive-Bayes log-count ratios
+    "phrase_dropout": 0.0,
+    "ema": 0.0,  # > 0: score and keep an exponential moving average of the weights with this decay
 }
 
 
@@ -109,6 +113,50 @@ def encode_texts(texts: Sequence[str], vocab: Sequence[str], seq_length: int = c
     return out
 
 
+class PhraseTable:
+    """Finds the known 1..``n``-word phrases in rows of word ids; 0 means no known phrase starts here."""
+
+    def __init__(self, X: np.ndarray, n: int, min_count: int = 2):
+        self.n, self.base = n, int(X.max()) + 1
+        self.keys = []
+        for size in range(1, n + 1):
+            keys, counts = np.unique(self._codes(X, size), return_counts=True)
+            self.keys.append(keys[(counts >= min_count) & (keys > 0)])
+
+    def _codes(self, X: np.ndarray, size: int) -> np.ndarray:
+        """One integer per phrase; 0 where the phrase would hold padding or an unknown word."""
+        X = X.astype(np.int64)
+        width = X.shape[1] - size + 1
+        code, ok = np.zeros((len(X), width), np.int64), np.ones((len(X), width), bool)
+        for k in range(size):
+            part = X[:, k : k + width]
+            code, ok = code * self.base + part, ok & (part > 1)
+        return np.where(ok, code, 0)
+
+    def __len__(self) -> int:
+        return 1 + sum(map(len, self.keys))
+
+    def __call__(self, X: np.ndarray) -> np.ndarray:
+        out, offset = [], 1
+        for size, keys in enumerate(self.keys, start=1):
+            codes = self._codes(X, size)
+            at = np.minimum(np.searchsorted(keys, codes), len(keys) - 1)
+            out.append(np.where(keys[at] == codes, at + offset, 0))
+            offset += len(keys)
+        return np.concatenate(out, axis=1).astype(np.int32)
+
+    def log_count_ratios(self, X: np.ndarray, Y: np.ndarray, alpha: float = 0.5) -> np.ndarray:
+        """Per phrase and class: log of how much more common the phrase is in the class than in the others."""
+        counts = np.zeros((len(self), Y.shape[1]))
+        ids = self(X)
+        rows, cols = np.nonzero(ids)
+        np.add.at(counts, ids[rows, cols], Y[rows])
+        inside, outside = alpha + counts, alpha + counts.sum(axis=1, keepdims=True) - counts
+        ratios = np.log((inside / inside.sum(axis=0)) / (outside / outside.sum(axis=0)))
+        ratios[0] = 0
+        return ratios.astype(np.float32)
+
+
 def trimmed(X: np.ndarray, lengths: np.ndarray, idx: np.ndarray) -> np.ndarray:
     """Rows ``idx`` of ``X``, cut to the longest of them plus the padding margin."""
     return X[idx, : min(X.shape[1], int(lengths[idx].max()) + PAD_MARGIN)]
@@ -137,7 +185,7 @@ def fixed_length_average(seq_length: int = config.SEQ_LENGTH, name: str | None =
     return FixedLengthAverage(name=name)
 
 
-def build_network(vocab_size: int, num_classes: int, p: Mapping, steps_per_epoch: int = 1, seq_length: int | None = None):
+def build_network(vocab_size: int, num_classes: int, p: Mapping, steps_per_epoch: int = 1, seq_length: int | None = None, n_phrases: int = 0):
     """Embedding -> parallel Conv1D + global pooling -> Dense -> softmax.
 
     With ``seq_length`` the input length is fixed and only standard Keras layers
@@ -172,7 +220,16 @@ def build_network(vocab_size: int, num_classes: int, p: Mapping, steps_per_epoch
         if p["skip"]:
             x = layers.Concatenate(name="skip")([x, features])
     x = layers.Dropout(p["dropout"], name="dropout")(x)
-    model = keras.Model(inp, layers.Dense(num_classes, activation="softmax", name="output")(x))
+    if n_phrases:
+        phrases = keras.Input(shape=(None,), dtype="int32", name="phrases")
+        w = layers.Embedding(n_phrases, num_classes, embeddings_initializer="zeros", name="phrase_weights")(phrases)
+        w = keras.ops.where(keras.ops.expand_dims(phrases, -1) > 0, w, 0.0)
+        if p["phrase_dropout"]:
+            w = layers.Dropout(p["phrase_dropout"], noise_shape=(None, None, 1), name="phrase_dropout")(w)
+        scores = layers.Add()([layers.Dense(num_classes, name="output")(x), keras.ops.sum(w, axis=1)])
+        model = keras.Model([inp, phrases], layers.Softmax()(scores))
+    else:
+        model = keras.Model(inp, layers.Dense(num_classes, activation="softmax", name="output")(x))
 
     lr = p["learning_rate"]
     if p["decay_epochs"]:
@@ -205,14 +262,15 @@ def verse_batches(verse_ids: np.ndarray, lengths: np.ndarray, batch_size: int, r
     return [np.concatenate([verses[i] for i in b]) for b in length_bucketed_batches(longest, per_batch, rng)]
 
 
-def predict(model, X: np.ndarray, batch_size: int = 512) -> np.ndarray:
+def predict(model, X: np.ndarray, batch_size: int = 512, phrases: PhraseTable | None = None) -> np.ndarray:
     """Class probabilities, computed in length order and returned in input order."""
     lengths = (X != 0).sum(axis=1)
     order = np.argsort(lengths, kind="stable")
     out = np.empty((len(X), model.output_shape[-1]), dtype=np.float32)
     for i in range(0, len(order), batch_size):
         idx = order[i : i + batch_size]
-        out[idx] = model.predict_on_batch(trimmed(X, lengths, idx))
+        xb = trimmed(X, lengths, idx)
+        out[idx] = model.predict_on_batch([xb, phrases(xb)] if phrases else xb)
     return out
 
 
@@ -240,15 +298,26 @@ def fit_network(train_part: pd.DataFrame, versions: Sequence[str], p: Mapping, s
     keras.utils.set_random_seed(seed)
     rng = np.random.default_rng(seed)
     steps = int(np.ceil(len(X) / p["batch_size"])) + 1
-    model = build_network(len(vocab) + 2, len(versions), p, steps)
+    phrases = PhraseTable(X, p["phrases"]) if p["phrases"] else None
+    model = build_network(len(vocab) + 2, len(versions), p, steps, n_phrases=len(phrases) if phrases else 0)
+    model.phrases = phrases
+    if phrases and p["phrase_init"]:
+        model.get_layer("phrase_weights").set_weights([p["phrase_init"] * phrases.log_count_ratios(X, Y)])
 
-    signature = [tf.TensorSpec((None, None), tf.int32), tf.TensorSpec((None, len(versions)), tf.float32)]
+    average = [tf.Variable(w, trainable=False) for w in model.trainable_variables] if p["ema"] else []
+    seen = tf.Variable(0.0)  # the average starts short and lengthens to the full decay
+    words = tf.TensorSpec((None, None), tf.int32)
+    signature = [[words, words] if phrases else words, tf.TensorSpec((None, len(versions)), tf.float32)]
 
     @tf.function(input_signature=signature)
     def step(xb, yb):
+        seen.assign_add(1.0)
+        decay = tf.minimum(p["ema"], (1 + seen) / (10 + seen))
         with tf.GradientTape() as tape:
             loss = model.compute_loss(xb, yb, model(xb, training=True))
         model.optimizer.apply_gradients(zip(tape.gradient(loss, model.trainable_variables), model.trainable_variables))
+        for a, w in zip(average, model.trainable_variables):
+            a.assign_sub((1 - decay) * (a - w))
         return loss
 
     best, best_weights, history = np.inf, None, []
@@ -261,14 +330,19 @@ def fit_network(train_part: pd.DataFrame, versions: Sequence[str], p: Mapping, s
             xb = trimmed(X, lengths, idx)
             if p["word_dropout"]:
                 xb = np.where((rng.random(xb.shape) < p["word_dropout"]) & (xb != 0), 1, xb).astype(np.int32)
-            step(xb, Y[idx])
-        prob = predict(model, Xe)
+            step([xb, phrases(xb)] if phrases else xb, Y[idx])
+        raw = model.get_weights()
+        if average:
+            model.set_weights([a.numpy() for a in average])
+        prob = predict(model, Xe, phrases=phrases)
         loss = float(-np.log(np.clip((prob * Ye).sum(axis=1), 1e-7, 1)).mean())
         history.append({"epoch": epoch, "es_loss": loss, "es_acc": float((prob.argmax(1) == Ye.argmax(1)).mean())})
         if loss < best:
             best, best_weights = loss, model.get_weights()
         elif epoch - min(history, key=lambda h: h["es_loss"])["epoch"] >= patience:
             break
+        if average:
+            model.set_weights(raw)
     model.set_weights(best_weights)
     top = min(history, key=lambda h: h["es_loss"])
     info = {

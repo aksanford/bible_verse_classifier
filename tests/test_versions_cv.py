@@ -70,3 +70,14 @@ def test_network_ignores_the_amount_of_padding(pooling):
     full = model.predict_on_batch(X)
     np.testing.assert_allclose(predict(model, X, batch_size=1), full, atol=1e-6)
     np.testing.assert_allclose(as_text_model(model, vocab, p).predict(tf.constant(texts), verbose=0), full, atol=1e-6)
+
+
+def test_phrase_table():
+    from bible_verse_classifier.versions_cv import PhraseTable
+
+    X = np.array([[2, 3, 4, 0], [2, 3, 0, 0], [5, 1, 3, 0]])
+    table = PhraseTable(X, 2)  # seen twice: words 2 and 3, phrase "2 3"
+    assert len(table) == 4
+    assert table(X).tolist() == [[1, 2, 0, 0, 3, 0, 0], [1, 2, 0, 0, 3, 0, 0], [0, 0, 2, 0, 0, 0, 0]]
+    ratios = table.log_count_ratios(X, np.eye(2)[[0, 0, 1]])
+    assert ratios[3, 0] > 0 > ratios[3, 1] and (ratios[0] == 0).all()

@@ -24,6 +24,7 @@ import json
 import multiprocessing as mp
 import os
 import random
+import threading
 import time
 from pathlib import Path
 
@@ -53,8 +54,13 @@ SPACE = {
 }
 
 
+ADDED_LATER = ("ema", "phrases", "phrase_init", "phrase_dropout")
+
+
 def config_id(p: dict) -> str:
-    return hashlib.sha1(json.dumps({**DEFAULTS, **p}, sort_keys=True).encode()).hexdigest()[:8]
+    """Short hash of a full configuration. Settings added after the first search count only when used."""
+    p = {k: v for k, v in {**DEFAULTS, **p}.items() if k not in ADDED_LATER or v != DEFAULTS[k]}
+    return hashlib.sha1(json.dumps(p, sort_keys=True).encode()).hexdigest()[:8]
 
 
 class Runner:
@@ -77,7 +83,7 @@ class Runner:
             return float(hit["acc_unique"].iloc[0])
         val = self.pool[self.pool["fold"] == fold].reset_index(drop=True)
         model, vocab, info = fit_network(self.pool[self.pool["fold"] != fold], VERSIONS, p, seed)
-        prob = predict(model, encode_texts(val["text"].tolist(), vocab))
+        prob = predict(model, encode_texts(val["text"].tolist(), vocab), phrases=model.phrases)
         oof_rows(val, prob, VERSIONS).to_csv(self.out / "oof" / f"{cid}_seed{seed}_fold{fold}.csv.gz", index=False)
         row = {"config": cid, "fold": fold, "seed": seed, **score(val, prob, VERSIONS), **info,
                "settings": json.dumps(p, sort_keys=True)}
@@ -194,9 +200,19 @@ def prepare_study(args: argparse.Namespace) -> None:
                 study.add_trial(optuna.trial.create_trial(params=p, distributions=dists, value=r.acc_unique))
 
 
+def follow_parent(target, *args) -> None:
+    """Run a worker that exits if the main process is stopped, instead of training on unnoticed."""
+    def watch():
+        mp.parent_process().join()
+        os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
+    target(*args)
+
+
 def start(target, arg_lists) -> None:
     ctx = mp.get_context("spawn")
-    procs = [ctx.Process(target=target, args=a) for a in arg_lists]
+    procs = [ctx.Process(target=follow_parent, args=(target, *a)) for a in arg_lists]
     for proc in procs:
         proc.start()
     for proc in procs:
