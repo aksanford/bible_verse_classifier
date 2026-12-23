@@ -19,6 +19,8 @@ Runs (see docs/experiment_plan.md for the full plan):
     A2cnn    phase 3: 1D CNN, kernels 2-4, global max pooling
     A3bigru  phase 3: bidirectional GRU(64)
     T1reg    phase 3: AdamW weight decay, SpatialDropout, label smoothing 0.05
+    A2tuned  phase 5: CNN with the settings chosen by scripts/tune_cnn.py
+    A2tunedP4, A2tunedP6  the tuned CNN with early-stopping patience 4 and 6
 
 Every network after B0 uses early stopping on a grouped 10% of each training fold.
 
@@ -41,6 +43,7 @@ from bible_verse_classifier.architectures import builder
 from bible_verse_classifier.baselines import BASELINES, has_archaic_marker
 from bible_verse_classifier.cv import add_char_trigrams, freeze_test_ids, iter_folds, load_cv_data, oof_frame, summarise
 
+TUNED_CNN = {"embedding_dim": 128, "dense_units": 64, "dropout_rate": 0.4, "learning_rate": 0.0004260236639580928, "batch_size": 32, "epochs": 8}
 NETWORK_RUNS = {
     "B0": {"early_stopping": False},
     "B0ES": {"early_stopping": True},
@@ -57,6 +60,10 @@ NETWORK_RUNS = {
     "A2cnn": {"build": builder("A2")},
     "A3bigru": {"build": builder("A3")},
     "T1reg": {"build": builder("T1")},
+    # Phase 5: best Optuna trial (28) after confirmation with a second seed; see docs/results/cv/phase5_*.
+    "A2tuned": {"params": TUNED_CNN, "build": builder("A2", TUNED_CNN, filters=256, kernels=(3, 5))},
+    "A2tunedP4": {"params": TUNED_CNN, "build": builder("A2", TUNED_CNN, filters=256, kernels=(3, 5)), "patience": 4},
+    "A2tunedP6": {"params": TUNED_CNN, "build": builder("A2", TUNED_CNN, filters=256, kernels=(3, 5)), "patience": 6},
 }
 FIELDS = ["run", "fold", "seed", "val_acc", "undecided_acc", "n_val", "epochs_run", "best_epoch", "seconds"]
 
