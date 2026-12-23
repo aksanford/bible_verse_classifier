@@ -1,6 +1,6 @@
 # Experiment plan: best accuracy on held-out verses
 
-Andrew Sanford, December 2026. Status: phases 0 to 4 complete; phase 5 partly done (NB-SVM and CNN tuned; ensembles with MacBERTh); final model not yet chosen; test set sealed.
+Andrew Sanford, December 2026. Status: complete. Final model: the tuned CNN (A2tuned), 93.81% test accuracy (93.38% CV); the test set has now been used.
 
 ## Summary
 
@@ -91,7 +91,7 @@ The CNN and BiGRU both clear the selection rule against B0ES, gaining about 2 po
 
 MacBERTh is the best single model and beats the NB-SVM + CNN average by 0.17 points (5 / 5 folds). Caveats: the learning rate was picked on fold 1 (folds 2–5 alone: 94.64%); one seed; MacBERTh's historical pretraining corpus may contain the KJV (unchecked); BERT folds 2–5 were scored with LayerNorm weights left at their last-step values because the Trainer's best-checkpoint reload skipped the old `gamma`/`beta` keys (fixed in `hf.py` by reloading with `from_pretrained`), so F1 is approximate. ModernBERT (F2b) and bert_1760_1900 (F3b) were not run.
 
-**Phase 5 (tuning and ensembles), in progress.**
+**Phase 5 (tuning and ensembles), done.**
 
 | Model | CV accuracy (SD) | Notes |
 | --- | --- | --- |
@@ -102,7 +102,9 @@ MacBERTh is the best single model and beats the NB-SVM + CNN average by 0.17 poi
 | Tuned NB-SVM (L3tuned) | 93.92% (0.30) | word 1–4 + char 2–5 grams, min count 2, α 0.5, C 1; leave-one-fold-out selection 93.87% |
 | Tuned CNN (A2tuned) | 93.38% (0.25) | 40 Optuna trials, top 3 confirmed with a 2nd seed; patience 4 or 6 identical to 2 |
 
-Not done yet: tuning the other linear models, the shortlist confirmation, and the final model and its single test-set score.
+Not done: tuning the other linear models and the shortlist confirmation.
+
+**Final model (decided by Andrew, 2026-12-23): the tuned CNN.** Test accuracy 93.81% on 6,054 rows (KJV recall 91.54%, WEB recall 96.07%), scored once with the recipe in `scripts/train_final_cnn.py` (trial 28 settings, trained on all of train + val with early stopping, seed 62095). The transformers and the ensembles that use them were set aside because they may have seen the KJV or other biblical text in pretraining (plausible, not confirmed), which does not fit a project about networks learning the distinction from scratch. The tuned NB-SVM (a logistic regression on NB-scaled n-grams, despite the name) remains 0.54 points better than the CNN in CV. The capitalization experiment had already scored this test set once, for the original network.
 
 ## Evaluation design
 
