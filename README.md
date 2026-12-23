@@ -272,6 +272,7 @@ The full write-up is in the accompanying paper.
 │   ├── train.py           # train final model, report test metrics, save model
 │   ├── case_experiment.py # capitalization / punctuation experiment (10 seeds)
 │   ├── cv_experiment.py   # cross-validation runs (phases 0, 1 and 3)
+│   ├── train_final_cnn.py  # final model: tuned CNN on all non-test data, one test look
 │   └── export_app_model.py # export a model + verse table for the app
 ├── app/               # Shiny app (Shinylive: runs in the browser, deployed to GitHub Pages)
 │   ├── app.py, style.css
@@ -316,13 +317,15 @@ pip install -e ".[analysis,dev]"
    ```
    `scripts/train.py` refits the original model on train + validation and scores the test set. The test set is sealed during the cross-validation experiment, so hold off on it until a final model is chosen.
 4. **Explore.** Open the notebooks in `notebooks/`.
-5. **Update the app (optional).** The app in `app/` runs whichever model was last exported to `app/model/`. It currently ships a preview NB-SVM until the final model is chosen.
+5. **Train the final model and update the app.** The final model is the tuned CNN. `scripts/train_final_cnn.py` trains it on all non-test data with the cross-validated recipe (seed 62095, early stopping on a grouped 10 % hold-out) and scores it once on the test set. The app in `app/` runs whichever model was last exported to `app/model/`.
    ```bash
-   python scripts/export_app_model.py nbsvm --alpha 1 --C 4 --ngram-max 3      # linear model, fitted on train + validation
-   python scripts/export_app_model.py --name "1D CNN" --status final \
-       keras models/bible_version_classifier.keras --oof outputs/cv/oof.csv  # a saved Keras model
-   shiny run app/app.py                                                     # preview locally (pip install shiny)
+   python scripts/train_final_cnn.py    # writes models/final_cnn/ and docs/results/final_cnn_test.json
+   python scripts/export_app_model.py --name "Tuned CNN" --status final --unseal-test \
+       --metric "test accuracy" 0.9381 --metric "5-fold cross-validated accuracy" 0.9338 \
+       keras models/final_cnn/final_cnn.keras --oof docs/results/cv/oof/cnn_28_*.csv.gz
+   shiny run app/app.py                 # preview locally (pip install shiny)
    ```
+   `export_app_model.py nbsvm` exports a linear n-gram model instead.
    The export checks that the app's NumPy runtime matches the original model on every verse and that the Python cleaning matches R's. Test verses are listed without predictions until `--unseal-test` is passed. The `app` workflow publishes the app to GitHub Pages with [Shinylive](https://shiny.posit.co/py/docs/shinylive.html) on pushes to `main` that touch `app/`.
 
 Run the tests with `pytest`.

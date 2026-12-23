@@ -21,9 +21,9 @@ REPO_URL = "https://github.com/aksanford/bible_verse_classifier"
 
 model = load_model(HERE / "model")
 verses = pd.read_csv(HERE / "data" / "verses.csv.gz", keep_default_na=False, na_values=[""])
-HAS_CV = bool(verses["p_cv"].notna().any())
-_cv = verses[verses["p_cv"].notna()]
-CV_MISSES = _cv.loc[(_cv["p_cv"] > 0.5) != (_cv["version"] == "KJV"), "id"].unique()
+# Verses whose held-out prediction is wrong: from cross-validation, or the final model on test verses.
+_held_out = verses["p_cv"].where(verses["p_cv"].notna(), verses["p_kjv"].where(verses["split"] == "test"))
+MISSES = verses.loc[_held_out.notna() & ((_held_out > 0.5) != (verses["version"] == "KJV")), "id"].unique()
 
 BOOKS = [
     "Genesis", "Exodus", "Leviticus", "Numbers", "Deuteronomy", "Joshua", "Judges", "Ruth",
@@ -150,6 +150,13 @@ def verse_card(row: pd.Series) -> ui.Tag:
             prob_bar(row["p_cv"]),
             ui.p(f"The final model, which was trained on this verse, gives KJV {pct(row['p_kjv'])}.", class_="note"),
         ]
+    elif row["split"] == "test":
+        headline = [
+            ui.p("Test-set prediction", class_="eyebrow", title="The final model never saw this verse in training"),
+            verdict(row["p_kjv"], row["version"]),
+            prob_bar(row["p_kjv"]),
+            ui.p("This verse was held out as a test verse, so the final model never trained on it.", class_="note"),
+        ]
     else:
         headline = [
             ui.p("Prediction (the model was trained on this verse)", class_="eyebrow"),
@@ -169,10 +176,9 @@ def verse_card(row: pd.Series) -> ui.Tag:
 # --------------------------------------------------------------------------- #
 # Layout
 # --------------------------------------------------------------------------- #
-metric = model.spec.get("metric")
+metrics = model.spec.get("metrics") or []
 model_line = [ui.span("Model", class_="eyebrow inline"), ui.span(model.name, class_="model-name")]
-if metric:
-    model_line.append(ui.span(f"{100 * metric['value']:.1f}% {metric['label']}"))
+model_line += [ui.span(f"{100 * m['value']:.1f}% {m['label']}") for m in metrics]
 if model.display.get("status") != "final":
     model_line.append(ui.span("preview", class_="pill", title="A stand-in until the final model is chosen"))
 
@@ -180,8 +186,8 @@ masthead = ui.div(
     ui.h1("KJV or WEB?"),
     ui.p(
         "A text classifier that reads a Bible verse and guesses which of two English translations it comes from: "
-        "the King James Version of 1769 or the World English Bible of 2020. It works from vocabulary alone, "
-        "archaic forms like ", ui.em("hath"), " and ", ui.em("thou"), " against modern ones like ",
+        "the King James Version of 1769 or the World English Bible of 2020. It learns from words and short phrases, "
+        "such as archaic forms like ", ui.em("hath"), " and ", ui.em("thou"), " against modern ones like ",
         ui.em("has"), " and ", ui.em("you"), ".",
         class_="lede",
     ),
@@ -198,7 +204,7 @@ explore = ui.nav_panel(
         ui.div(
             ui.input_action_button("random", "Random verse", class_="btn-quiet"),
             *([ui.input_action_button("miss", "Random miss", class_="btn-quiet",
-                                      title="A verse the held-out prediction got wrong")] if HAS_CV else []),
+                                      title="A verse the held-out prediction got wrong")] if len(MISSES) else []),
             class_="buttons",
         ),
         class_="controls",
@@ -226,7 +232,7 @@ own_text = ui.nav_panel(
 
 
 def about_panel() -> ui.Tag:
-    score = f"**{100 * metric['value']:.1f} %** {metric['label']}" if metric else "no score reported yet"
+    score = "; ".join(f"**{100 * m['value']:.1f} %** {m['label']}" for m in metrics) or "no score reported yet"
     sealed = (
         "The test set is sealed until the final model is chosen, so the app reports no test results and "
         "leaves test verses unscored."
@@ -242,9 +248,10 @@ def about_panel() -> ui.Tag:
 
 - Trained on the {model.display.get('trained_on', 'training verses')}: {score}.
 - {sealed}
-- Under *Look up a verse*, the headline prediction for a training verse comes from cross-validation:
-  the model that made it was trained on the other four-fifths of the data and never saw the verse.
-  The final model has seen it, so its own figure is shown underneath for comparison.
+- Under *Look up a verse*, every headline prediction is for a verse the model never trained on. Test verses
+  are scored by the final model. Training verses are scored by cross-validation: the model that made the
+  prediction was trained on the other four-fifths of the data. The final model has seen those verses, so
+  its own figure is shown underneath for comparison.
 - Word shading deletes each word in turn and measures the change in the model's log-odds.
 
 ### Data and cleaning
@@ -337,11 +344,11 @@ def server(input, output, session):
     def _():
         go_to(random.choice(verses["id"].unique()))
 
-    if HAS_CV:
+    if len(MISSES):
         @reactive.effect
         @reactive.event(input.miss)
         def _():
-            go_to(random.choice(CV_MISSES))
+            go_to(random.choice(MISSES))
 
     @reactive.calc
     def current() -> pd.DataFrame:

@@ -75,18 +75,23 @@ class AppModel:
     def is_known(self, word: str) -> bool:
         raise NotImplementedError
 
+    def log_odds(self, cleaned: Sequence[str]) -> np.ndarray:
+        """log(P(KJV) / P(WEB)); subclasses compute it before squashing, so it doesn't saturate."""
+        return _logit(np.asarray(self.p_kjv(cleaned), dtype=np.float64))
+
     def explain(self, text: str) -> Explanation:
         """Predict ``text`` and score each word by deleting it (leave-one-out)."""
         words = clean(text).split()
         n = len(words) if self.max_words is None else min(len(words), self.max_words)
         variants = [" ".join(words)] + [" ".join(words[:i] + words[i + 1 :]) for i in range(n)]
-        p = self.p_kjv(variants)
+        z = self.log_odds(variants)
+        p = 1 / (1 + np.exp(-z))
         return Explanation(
             p_kjv=float(p[0]),
             words=words[:n],
             known=[self.is_known(w) for w in words[:n]],
             p_kjv_without=p[1:],
-            influence=_logit(p[:1]) - _logit(p[1:]),
+            influence=z[0] - z[1:],
             truncated=n < len(words),
         )
 
@@ -142,9 +147,11 @@ class LinearNgramModel(AppModel):
             x = x / np.sqrt((x**2).sum())
         return float(x @ self.coef[idx] + self.intercept)
 
+    def log_odds(self, cleaned: Sequence[str]) -> np.ndarray:
+        return np.array([self._score(t) for t in cleaned], dtype=np.float64) * self.score_scale
+
     def p_kjv(self, cleaned: Sequence[str]) -> np.ndarray:
-        z = np.array([self._score(t) for t in cleaned]) * self.score_scale
-        return 1 / (1 + np.exp(-z))
+        return 1 / (1 + np.exp(-self.log_odds(cleaned)))
 
     def is_known(self, word: str) -> bool:
         return word in self.index
@@ -200,8 +207,10 @@ class KerasGraphModel(AppModel):
             ids[r, : len(toks)] = [self.index.get(t, 1) for t in toks]
         return ids
 
-    def forward(self, ids: np.ndarray) -> np.ndarray:
+    def forward(self, ids: np.ndarray, logits: bool = False) -> np.ndarray:
+        """Run the graph; with ``logits`` the last layer's softmax is skipped (two-class output only)."""
         out: dict[str, np.ndarray] = {}
+        last = self.layers[-1]["name"]
         for layer in self.layers:
             name, kind, cfg = layer["name"], layer["class_name"], layer["config"]
             xs = [out[i] for i in layer["inbound"]]
@@ -220,7 +229,8 @@ class KerasGraphModel(AppModel):
                 y = xs[0] @ w(0)
                 if cfg.get("use_bias", True):
                     y = y + w(1)
-                y = _activation(cfg.get("activation"), y)
+                if not (logits and name == last and cfg.get("activation") == "softmax"):
+                    y = _activation(cfg.get("activation"), y)
             elif kind == "Activation":
                 y = _activation(cfg["activation"], xs[0])
             elif kind == "Concatenate":
@@ -230,13 +240,21 @@ class KerasGraphModel(AppModel):
             else:
                 raise ValueError(f"Layer type {kind!r} is not supported by the app runtime")
             out[name] = y
-        return out[self.layers[-1]["name"]]
+        return out[last]
+
+    def _batched(self, cleaned: Sequence[str], logits: bool) -> np.ndarray:
+        parts = [self.forward(self.vectorize(cleaned[i : i + 512]), logits) for i in range(0, len(cleaned), 512)]
+        return np.concatenate(parts) if parts else np.zeros((0, len(self.spec["classes"])))
 
     def p_kjv(self, cleaned: Sequence[str]) -> np.ndarray:
-        probs = []
-        for start in range(0, len(cleaned), 512):
-            probs.append(self.forward(self.vectorize(cleaned[start : start + 512]))[:, self.kjv])
-        return np.concatenate(probs) if probs else np.zeros(0)
+        return self._batched(cleaned, logits=False)[:, self.kjv]
+
+    def log_odds(self, cleaned: Sequence[str]) -> np.ndarray:
+        last = self.layers[-1]
+        if len(self.spec["classes"]) != 2 or last["class_name"] != "Dense" or last["config"].get("activation") != "softmax":
+            return super().log_odds(cleaned)
+        z = self._batched(cleaned, logits=True).astype(np.float64)
+        return z[:, self.kjv] - z[:, 1 - self.kjv]
 
     def is_known(self, word: str) -> bool:
         return word in self.index

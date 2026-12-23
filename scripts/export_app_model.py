@@ -19,10 +19,11 @@ Usage:
     python scripts/export_app_model.py nbsvm --alpha 1 --C 4 --ngram-max 3 \\
         --metric "5-fold cross-validated accuracy" 0.9363
 
-    # A Keras model saved by scripts/train.py (or any end-to-end model whose
-    # first layer is TextVectorization)
-    python scripts/export_app_model.py keras models/bible_version_classifier.keras \\
-        --name "1D CNN" --metric "5-fold cross-validated accuracy" 0.9338
+    # A Keras model saved by scripts/train_final_cnn.py or scripts/train.py (any
+    # end-to-end model whose first layer is TextVectorization), here the final CNN
+    python scripts/export_app_model.py --name "CNN" --status final --unseal-test \\
+        --metric "test accuracy" 0.9381 --metric "5-fold cross-validated accuracy" 0.9338 \\
+        keras models/final_cnn/final_cnn.keras --oof docs/results/cv/oof/cnn_28_*.csv.gz
 """
 
 from __future__ import annotations
@@ -189,7 +190,7 @@ def held_out_predictions(args, splits) -> pd.DataFrame | None:
         return pd.concat(parts, ignore_index=True)
     if args.oof is None:
         return None
-    oof = pd.read_csv(args.oof)
+    oof = pd.concat([pd.read_csv(f) for f in args.oof], ignore_index=True)
     if args.oof_run:
         oof = oof[oof["run"] == args.oof_run]
     oof = oof.groupby(["id", "version"], as_index=False).agg(fold=("fold", "first"), p_cv=("p_KJV", "mean"))
@@ -203,7 +204,8 @@ def main() -> None:
     parser.add_argument("--out-dir", type=Path, default=APP_DIR)
     parser.add_argument("--name", help="model name shown in the app")
     parser.add_argument("--summary", help="one-paragraph description shown in the app")
-    parser.add_argument("--metric", nargs=2, metavar=("LABEL", "VALUE"), help='e.g. "5-fold cross-validated accuracy" 0.9363')
+    parser.add_argument("--metric", nargs=2, action="append", metavar=("LABEL", "VALUE"),
+                        help='repeatable, e.g. --metric "test accuracy" 0.938; the first is shown in the header')
     parser.add_argument("--status", choices=["preview", "final"], default="preview")
     parser.add_argument("--unseal-test", action="store_true", help="include test verses (only after the final evaluation)")
     sub = parser.add_subparsers(dest="kind", required=True)
@@ -214,7 +216,7 @@ def main() -> None:
     nb.add_argument("--min-df", type=int, default=2)
     ke = sub.add_parser("keras", help="export a saved end-to-end Keras model")
     ke.add_argument("model", type=Path)
-    ke.add_argument("--oof", type=Path, help="out-of-fold predictions from the CV experiment (cv.oof_frame format)")
+    ke.add_argument("--oof", type=Path, nargs="+", help="out-of-fold prediction files from the CV experiment (cv.oof_frame format); several seeds are averaged")
     ke.add_argument("--oof-run", help="keep only this run from --oof")
     args = parser.parse_args()
 
@@ -234,7 +236,7 @@ def main() -> None:
         weights=WEIGHTS,
         vocab=VOCAB,
         display=display | {"status": args.status, "trained_on": "training + validation verses"},
-        metric={"label": args.metric[0], "value": float(args.metric[1])} if args.metric else None,
+        metrics=[{"label": label, "value": float(value)} for label, value in (args.metric or [])],
         test_sealed=not args.unseal_test,
     )
     (model_dir / "model.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
@@ -265,8 +267,8 @@ def main() -> None:
         pool = verses[verses["p_cv"].notna()]
         fold_acc = pool.assign(ok=(pool["p_cv"] > 0.5) == (pool["version"] == "KJV")).groupby("fold")["ok"].mean()
         print(f"Held-out (5-fold CV) accuracy: {fold_acc.mean():.4f} (folds {', '.join(f'{a:.4f}' for a in fold_acc)})")
-        if spec["metric"] is None:
-            spec["metric"] = {"label": "5-fold cross-validated accuracy", "value": float(fold_acc.mean())}
+        if not args.metric:
+            spec["metrics"] = [{"label": "5-fold cross-validated accuracy", "value": float(fold_acc.mean())}]
             (model_dir / "model.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
     else:
         verses["p_cv"], verses["fold"] = np.nan, np.nan
@@ -281,6 +283,9 @@ def main() -> None:
     acc = ((fit["p_kjv"] >= 0.5) == (fit["version"] == "KJV")).mean()
     sealed = "" if args.unseal_test else " (test verses listed without predictions)"
     print(f"Wrote {len(table):,} verses{sealed}; accuracy on the verses it was trained on {acc:.4f}")
+    if args.unseal_test:
+        t = table[table["split"] == "test"]
+        print(f"Test accuracy of the exported model: {((t['p_kjv'] >= 0.5) == (t['version'] == 'KJV')).mean():.4f}")
 
 
 if __name__ == "__main__":
