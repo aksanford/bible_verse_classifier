@@ -9,7 +9,9 @@ kinds are supported, so the final model can be swapped in by re-exporting it:
   ``TfidfVectorizer`` features);
 * ``keras_graph``: a Keras network built from Embedding, Conv1D, global
   pooling, Concatenate, Dense and Dropout layers (the original network and the
-  phase 3/5 CNNs), evaluated layer by layer.
+  phase 3/5 CNNs), evaluated layer by layer. It can have a phrase table next to
+  it: one weight per version for every known word, pair, triple, ..., added to
+  the network's logits before the softmax.
 
 Every model takes cleaned text (see ``textclean.py``) and returns one
 probability per version, in the order of ``classes`` in ``model.json``. Any
@@ -236,8 +238,12 @@ def _conv1d(x: np.ndarray, kernel: np.ndarray, bias: np.ndarray | None, padding:
 class KerasGraphModel(AppModel):
     """Evaluates an exported Keras graph on vectorised text (Keras TextVectorization semantics)."""
 
-    def __init__(self, spec: dict, weights: dict[str, np.ndarray], vocab: list[str]):
+    def __init__(self, spec: dict, weights: dict[str, np.ndarray], vocab: list[str], phrases: Sequence[str] = ()):
         super().__init__(spec)
+        weights = dict(weights)
+        self.phrase_coef = weights.pop("phrases", None)
+        self.phrase_index = {p: i for i, p in enumerate(phrases)}
+        self.phrase_lengths = sorted({p.count(" ") + 1 for p in phrases})
         self.seq_length = int(spec["seq_length"])
         self.max_words = self.seq_length
         self.index = {w: i for i, w in enumerate(vocab) if i > 1}  # 0 = padding, 1 = unknown
@@ -291,15 +297,27 @@ class KerasGraphModel(AppModel):
             out[name] = y
         return out[last]
 
+    def phrase_scores(self, cleaned: Sequence[str]) -> np.ndarray:
+        """(texts, classes) sums of the weights of all known phrases in each text, counting repeats."""
+        out = np.zeros((len(cleaned), len(self.classes)))
+        for r, text in enumerate(cleaned):
+            toks = text.split()[: self.seq_length]
+            grams = (" ".join(toks[i : i + n]) for n in self.phrase_lengths for i in range(len(toks) - n + 1))
+            found = [self.phrase_index[g] for g in grams if g in self.phrase_index]
+            out[r] = self.phrase_coef[found].sum(axis=0, dtype=np.float64)
+        return out
+
     def scores(self, cleaned: Sequence[str]) -> np.ndarray:
-        """The logits, or log-probabilities if the network doesn't end in a softmax Dense layer."""
+        """The logits, or log-probabilities if the last layer is something else than a softmax or linear Dense."""
         last = self.layers[-1]
-        softmax = last["class_name"] == "Dense" and last["config"].get("activation") == "softmax"
+        activation = last["config"].get("activation") if last["class_name"] == "Dense" else "other"
+        softmax, logits = activation == "softmax", activation in ("softmax", "linear", None)
         parts = [self.forward(self.vectorize(cleaned[i : i + 512]), logits=softmax) for i in range(0, len(cleaned), 512)]
         out = np.concatenate(parts).astype(np.float64) if parts else np.zeros((0, len(self.classes)))
         if out.shape[1] != len(self.classes):
             raise ValueError(f"The network has {out.shape[1]} outputs but the model lists {len(self.classes)} classes")
-        return out if softmax else np.log(np.clip(out, 1e-7, None))
+        out = out if logits else np.log(np.clip(out, 1e-7, None))
+        return out if self.phrase_coef is None else out + self.phrase_scores(cleaned)
 
     def is_known(self, word: str) -> bool:
         return word in self.index
@@ -312,5 +330,9 @@ def load_model(model_dir: Path | str) -> AppModel:
     with np.load(model_dir / spec["weights"]) as npz:
         weights = {k: npz[k] for k in npz.files}
     vocab = (model_dir / spec["vocab"]).read_text(encoding="utf-8").split("\n")
-    kinds = {"linear_ngram": LinearNgramModel, "keras_graph": KerasGraphModel}
-    return kinds[spec["type"]](spec, weights, vocab)
+    if spec["type"] == "linear_ngram":
+        return LinearNgramModel(spec, weights, vocab)
+    if spec["type"] != "keras_graph":
+        raise ValueError(f"Unknown model type {spec['type']!r}")
+    phrases = (model_dir / spec["phrases"]).read_text(encoding="utf-8").split("\n") if "phrases" in spec else ()
+    return KerasGraphModel(spec, weights, vocab, phrases)

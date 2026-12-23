@@ -100,6 +100,28 @@ def test_keras_export_matches_keras(tmp_path, kind, versions):
     assert model.classes == versions
 
 
+def test_network_with_phrase_table_matches_keras(tmp_path):
+    keras = pytest.importorskip("tensorflow").keras
+    versions = ["KJV", "WEB", "ASV"]
+    full = _keras_model("cnn", 3)
+    next(l for l in full.layers if isinstance(l, keras.Model)).layers[-1].activation = keras.activations.linear
+    full.save(tmp_path / "m.keras")
+    (tmp_path / "metrics.json").write_text(json.dumps({"classes": versions}))
+    phrases = ["thou", "the lord", "it came to", "and"]
+    coef = np.random.default_rng(0).normal(size=(4, 3)).astype(np.float32)
+    (tmp_path / "phrases.txt").write_text("\n".join(phrases))
+    np.savez(tmp_path / "phrase_weights.npz", coef=coef)
+    out = tmp_path / "out"
+    out.mkdir()
+    spec, original = export.export_keras(Namespace(model=tmp_path / "m.keras", half_precision=False), None, out, {})
+    _finish(out, spec)
+    model = load_model(out)
+    probe = PROBE + ["and thou and thou", "and " * 60]  # repeats count, but only within the first SEQ words
+    np.testing.assert_allclose(model.probs(probe), original(probe), atol=1e-5)
+    np.testing.assert_allclose(model.phrase_scores(["and thou and thou"])[0], 2 * coef[0] + 2 * coef[3], rtol=1e-5)
+    np.testing.assert_allclose(model.phrase_scores(["and " * 60])[0], SEQ * coef[3], rtol=1e-5)
+
+
 def test_explanation_points_the_right_way():
     model = load_model(ROOT / "app" / "model")
     ex = model.explain("And thou shalt say unto them")

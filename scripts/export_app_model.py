@@ -16,7 +16,8 @@ for a Keras model.
 
 The versions come from the model: ``--versions`` for NB-SVM (fitted here), and
 ``classes`` in the ``metrics.json`` next to a Keras model, in the order of the
-network's outputs. KJV + WEB use the original split files; any other set uses
+network's outputs. A phrase table next to the Keras model (``phrases.txt`` and
+``phrase_weights.npz``) is added to its logits. KJV + WEB use the original split files; any other set uses
 ``all_versions.csv``. Each version needs an entry in ``app/versions.json``.
 
 Usage:
@@ -56,7 +57,7 @@ from models import load_model  # noqa: E402
 from textclean import clean, strip_markup  # noqa: E402
 from versions import load_versions, select  # noqa: E402
 
-WEIGHTS, VOCAB = "weights.npz", "vocab.txt"
+WEIGHTS, VOCAB, PHRASES = "weights.npz", "vocab.txt", "phrases.txt"
 
 
 # --------------------------------------------------------------------------- #
@@ -157,6 +158,19 @@ def keras_classes(model_path: Path) -> list[str]:
     return json.loads(metrics.read_text())["classes"] if metrics.exists() else ["KJV", "WEB"]
 
 
+def load_phrases(model_dir: Path, n_classes: int) -> tuple[list[str], np.ndarray] | None:
+    """The phrase table saved next to a network, if it has one: phrases.txt and phrase_weights.npz (``coef``)."""
+    if not (model_dir / "phrases.txt").exists():
+        return None
+    phrases = (model_dir / "phrases.txt").read_text(encoding="utf-8").rstrip("\n").split("\n")
+    with np.load(model_dir / "phrase_weights.npz") as npz:
+        coef = npz["coef"]
+    if coef.shape != (len(phrases), n_classes) or len(set(phrases)) < len(phrases):
+        raise SystemExit(f"phrase_weights.npz is {coef.shape} for {len(phrases)} phrases ({len(set(phrases))} different) "
+                         f"and {n_classes} classes")
+    return phrases, coef
+
+
 def export_keras(args, train: pd.DataFrame, out: Path, display: dict):
     from tensorflow import keras
 
@@ -191,13 +205,34 @@ def export_keras(args, train: pd.DataFrame, out: Path, display: dict):
     if net.output_shape[-1] != len(classes):
         raise SystemExit(f"The network has {net.output_shape[-1]} outputs but metrics.json lists classes {classes}")
     spec = {"type": "keras_graph", "seq_length": vcfg["output_sequence_length"], "classes": classes, "layers": layers}
+    table = load_phrases(Path(args.model).parent, len(classes))
+    linear = layers[-1]["config"].get("activation") == "linear"
+    if table and not linear:
+        raise SystemExit("A network with a phrase table must output logits (a linear last layer)")
+    if table:
+        spec["phrases"] = PHRASES
+        weights["phrases"] = table[1].astype(np.float32)
+        (out / PHRASES).write_text("\n".join(table[0]), encoding="utf-8")
     if args.half_precision:
         weights = {k: w.astype(np.float16) for k, w in weights.items()}
     np.savez_compressed(out / WEIGHTS, **weights)
     (out / VOCAB).write_text("\n".join(vectorizer.get_vocabulary()), encoding="utf-8")
     display.setdefault("name", "Neural network")
     display.setdefault("summary", "A neural network trained on the words of each verse.")
-    return spec, lambda texts: net.predict(vectorizer(np.asarray(texts, dtype=str)), batch_size=1024, verbose=0)
+
+    def predict(texts) -> np.ndarray:
+        p = net.predict(vectorizer(np.asarray(texts, dtype=str)), batch_size=1024, verbose=0).astype(np.float64)
+        if not linear:
+            return p
+        if table:
+            from sklearn.feature_extraction.text import CountVectorizer
+
+            ns = [phrase.count(" ") + 1 for phrase in table[0]]
+            count = CountVectorizer(vocabulary=table[0], ngram_range=(min(ns), max(ns)), token_pattern=r"\S+")
+            p += count.transform(" ".join(t.split()[: spec["seq_length"]]) for t in texts) @ table[1]
+        return np.exp(p - np.logaddexp.reduce(p, axis=1, keepdims=True))
+
+    return spec, predict
 
 
 # --------------------------------------------------------------------------- #
