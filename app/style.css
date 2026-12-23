@@ -1,0 +1,100 @@
+/* KJV or WEB? Quiet, bookish styling: warm paper, ink text, two muted accents. */
+:root {
+  --paper: #fbfaf7;
+  --card: #ffffff;
+  --ink: #23211d;
+  --muted: #6e695f;
+  --rule: #e6e1d6;
+  --kjv: #8b3a45;      /* oxblood */
+  --kjv-rgb: 139, 58, 69;
+  --web: #33628f;      /* slate blue */
+  --web-rgb: 51, 98, 143;
+  --serif: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --sans: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+html, body { background: var(--paper); color: var(--ink); }
+body { font-family: var(--sans); font-size: 15px; line-height: 1.55; }
+.container { max-width: 1080px; padding: 0 1.25rem 3rem; }
+a { color: var(--web); text-underline-offset: 2px; }
+
+/* Masthead */
+.masthead { padding: 2.75rem 0 1.25rem; border-bottom: 1px solid var(--rule); margin-bottom: .25rem; }
+.masthead h1 { font-family: var(--serif); font-weight: 600; font-size: 2.4rem; letter-spacing: -.01em; margin: 0 0 .5rem; }
+.lede { font-family: var(--serif); font-size: 1.12rem; color: #3b3832; max-width: 46rem; margin: 0 0 1rem; }
+.model-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .9rem; font-size: .88rem; color: var(--muted); }
+.model-name { color: var(--ink); font-weight: 600; }
+.pill { border: 1px solid var(--rule); border-radius: 999px; padding: 0 .55rem; font-size: .75rem; letter-spacing: .04em; text-transform: uppercase; }
+
+/* Tabs */
+.nav-underline { border-bottom: 1px solid var(--rule); gap: 1.75rem; margin-bottom: 1.75rem; }
+.nav-underline .nav-link { color: var(--muted); font-weight: 500; padding: .9rem 0 .7rem; }
+.nav-underline .nav-link.active, .nav-underline .nav-link:hover { color: var(--ink); border-bottom-color: var(--ink); }
+
+/* Controls */
+.controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .75rem 1rem; margin-bottom: 1.5rem; }
+.controls .form-group { margin: 0; }
+.controls .shiny-input-container { width: auto !important; }
+#book { min-width: 12rem; } #chapter, #verse { min-width: 5.5rem; }
+.form-label, .control-label { font-size: .78rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: .3rem; }
+.form-select, .form-control { background-color: var(--card); border-color: var(--rule); border-radius: 6px; color: var(--ink); }
+.form-select:focus, .form-control:focus { border-color: #b9b2a3; box-shadow: 0 0 0 3px rgba(51, 98, 143, .12); }
+textarea.form-control { font-family: var(--serif); font-size: 1.08rem; line-height: 1.55; }
+.buttons { display: flex; gap: .5rem; margin-left: auto; }
+.btn-quiet, .btn-chip { background: transparent; border: 1px solid var(--rule); color: var(--ink); border-radius: 6px; font-size: .88rem; padding: .38rem .8rem; }
+.btn-quiet:hover, .btn-chip:hover { background: #f2efe8; border-color: #d6cfc1; color: var(--ink); }
+.btn-chip { border-radius: 999px; padding: .22rem .75rem; font-size: .84rem; }
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: .1rem 0 1rem; }
+
+/* Reference heading and cards */
+.ref { font-family: var(--serif); font-weight: 600; font-size: 1.55rem; margin: 0 0 1rem; }
+.two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.25rem; align-items: start; }
+.vcard { background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: 1.25rem 1.4rem 1.3rem; }
+.card-head { display: flex; align-items: center; gap: .6rem; margin-bottom: .75rem; }
+.edition { color: var(--muted); font-size: .85rem; }
+.scripture { font-family: var(--serif); font-size: 1.2rem; line-height: 1.6; margin: 0 0 1.1rem; }
+.sealed { color: var(--muted); font-size: .9rem; border-top: 1px solid var(--rule); padding-top: .9rem; margin: 0; }
+
+.eyebrow { font-size: .72rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 1.1rem 0 .45rem; }
+.eyebrow.inline { margin: 0; }
+.vcard .eyebrow:first-child { margin-top: 0; }
+.vcard .card-head + .scripture + .eyebrow, .vcard .words + .eyebrow { margin-top: 1.1rem; }
+
+.tag { font-size: .74rem; font-weight: 600; letter-spacing: .06em; padding: .08rem .45rem; border-radius: 4px; color: #fff; }
+.tag.kjv { background: var(--kjv); } .tag.web { background: var(--web); }
+.verdict { display: flex; align-items: center; gap: .65rem; margin-bottom: .55rem; }
+.conf { font-size: 1.02rem; }
+.outcome { font-size: .85rem; margin-left: auto; }
+.outcome.ok { color: #3c6e47; } .outcome.bad { color: #9a4a2c; }
+
+.bar { display: flex; gap: 2px; height: 8px; }
+.bar .seg { min-width: 0; }
+.bar .seg.kjv { background: var(--kjv); border-radius: 4px 0 0 4px; }
+.bar .seg.web { background: var(--web); border-radius: 0 4px 4px 0; }
+.bar-labels { display: flex; justify-content: space-between; font-size: .78rem; color: var(--muted); margin-top: .3rem; font-variant-numeric: tabular-nums; }
+.note { color: var(--muted); font-size: .85rem; margin: .4rem 0 0; }
+
+/* Word influence */
+.words { line-height: 2.05; font-family: var(--serif); font-size: 1.02rem; }
+.w { padding: .1rem .28rem; border-radius: 4px; white-space: nowrap; cursor: default; }
+.w[data-side="kjv"] { background: rgba(var(--kjv-rgb), var(--a)); }
+.w[data-side="web"] { background: rgba(var(--web-rgb), var(--a)); }
+.w.unk { background: none; color: var(--muted); border-bottom: 1px dashed #b3ab9c; border-radius: 0; }
+.key { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .6rem; margin-top: 1.25rem; font-size: .9rem; }
+.key .w { font-family: var(--serif); }
+.key .note { margin: 0 0 0 .4rem; }
+
+/* About */
+.prose { max-width: 44rem; }
+.prose h3 { font-family: var(--serif); font-weight: 600; font-size: 1.3rem; margin: 1.6rem 0 .5rem; }
+.prose h3:first-child { margin-top: 0; }
+.prose li { margin-bottom: .35rem; }
+
+.footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--rule); display: flex; flex-wrap: wrap; gap: .4rem 1.25rem; color: var(--muted); font-size: .8rem; }
+
+@media (max-width: 640px) {
+  .masthead { padding-top: 1.75rem; }
+  .masthead h1 { font-size: 1.9rem; }
+  .buttons { margin-left: 0; width: 100%; }
+  #book { min-width: 100%; }
+}

@@ -1,0 +1,32 @@
+{
+  "type": "linear_ngram",
+  "features": {
+    "token_pattern": "(?u)\\b\\w\\w+\\b",
+    "lowercase": true,
+    "ngram_range": [
+      1,
+      3
+    ],
+    "binary": true
+  },
+  "score_scale": 1.0,
+  "settings": {
+    "alpha": 1.0,
+    "C": 4.0,
+    "ngram_max": 3,
+    "min_df": 2
+  },
+  "weights": "weights.npz",
+  "vocab": "vocab.txt",
+  "display": {
+    "name": "NB-SVM",
+    "summary": "A linear model on word 1\u20133-grams. Each n-gram is weighted by how much more often it appears in one translation than the other (its naive-Bayes log-count ratio), then a logistic regression combines them.",
+    "status": "preview",
+    "trained_on": "training + validation verses"
+  },
+  "metric": {
+    "label": "5-fold cross-validated accuracy",
+    "value": 0.9366622346385316
+  },
+  "test_sealed": true
+}
