@@ -567,7 +567,7 @@ jaccard <- function(x, y) length(intersect(x, y)) / length(union(x, y))
 
 drop_title <- function(t, kjv_t, n = NA) {
   # Sentence ends: . ? ! or : and any closing quote, then an optional dash
-  starts <- str_locate_all(t, "[.?!:]'?\\s+(--\\s+)?")[[1]][, "end"] + 1
+  starts <- str_locate_all(t, "[.?!:]['’”]*\\s+(--\\s+)?")[[1]][, "end"] + 1
   cuts <- str_sub(t, starts)
   if (!is.na(n)) return(cuts[n])
   score <- map_dbl(stems(cuts), \(s) jaccard(s, stems(kjv_t)[[1]]))
@@ -646,15 +646,20 @@ drop_speakers <- function(df) {
     ))
 }
 
-all_versions <- list(
+# Named list of versions -> one cleaned table under the KJV verse ids
+align_and_clean <- function(versions) {
+  versions |>
+    imap(\(df, v) {
+      df |> select(id, t) |> align_verses(v) |> strip_stanza_letters() |> clean_unseen()
+    }) |>
+    list_rbind(names_to = "version") |>
+    filter(id %in% kjv_cln$id)
+}
+
+all_versions <- align_and_clean(list(
   KJV = kjv_cln, WEB = drop_speakers(web_cln), ASV = asv_punct, BBE = bbe_punct,
   DBY = dby_punct, WBT = wbt_punct, YLT = ylt_punct
-) |>
-  imap(\(df, v) {
-    df |> select(id, t) |> align_verses(v) |> strip_stanza_letters() |> clean_unseen()
-  }) |>
-  list_rbind(names_to = "version") |>
-  filter(id %in% kjv_cln$id)
+))
 ```
 
 **Split and folds.** Each verse carries the split and fold it already has in the KJV/WEB data. Any model trained on more versions has to respect them: a verse in the test set is a test verse in every version. `split` is empty for the verses dropped from the KJV/WEB task (identical or empty there), and `fold` is also empty for test verses.
@@ -677,21 +682,24 @@ all_versions <- all_versions |>
 **Repeated verses.** The split keeps verses with the same wording in KJV or WEB together, but other versions have repeats of their own (Genesis 10:15 and 1 Chronicles 1:13 read the same in ASV, for example). `grp` links all verses that share their exact text in any of the seven versions. `repeats_test` marks verses outside the test set that are linked to a test verse. When training on more than KJV and WEB, leave those out, and keep each `grp` in one fold.
 
 ```{r}
-all_versions <- all_versions |> mutate(grp = id)
+mark_repeats <- function(df) {
+  df <- df |> mutate(grp = id)
+  repeat {
+    before <- df$grp
+    df <- df |>
+      mutate(grp = min(grp), .by = t) |>
+      mutate(grp = min(grp), .by = id)
+    if (identical(before, df$grp)) break
+  }
 
-repeat {
-  before <- all_versions$grp
-  all_versions <- all_versions |>
-    mutate(grp = min(grp), .by = t) |>
-    mutate(grp = min(grp), .by = id)
-  if (identical(before, all_versions$grp)) break
+  test_grps <- df |> filter(split == "test") |> pull(grp) |> unique()
+
+  df |>
+    mutate(repeats_test = grp %in% test_grps & coalesce(split, "") != "test") |>
+    select(id, b, c, v, split, fold, grp, repeats_test, version, t)
 }
 
-test_grps <- all_versions |> filter(split == "test") |> pull(grp) |> unique()
-
-all_versions <- all_versions |>
-  mutate(repeats_test = grp %in% test_grps & coalesce(split, "") != "test") |>
-  select(id, b, c, v, split, fold, grp, repeats_test, version, t)
+all_versions <- mark_repeats(all_versions)
 
 all_versions |>
   distinct(id, split, repeats_test) |>
@@ -715,53 +723,171 @@ cat("Verses present in all seven versions:", nrow(drop_na(all_versions_wide, KJV
 ```{r}
 kjv_pos <- kjv_cln |> arrange(id) |> transmute(id, pos = row_number())
 
-tokens <- all_versions |>
-  inner_join(kjv_pos, by = "id") |>
-  select(version, pos, t) |>
-  mutate(t = str_replace_all(str_to_lower(t), "jehovah|yahweh", "lord")) |>
-  separate_longer_delim(t, " ") |>
-  transmute(version, pos, stem = str_sub(t, 1, 5)) |>
-  distinct()
+find_suspects <- function(df) {
+  tokens <- df |>
+    inner_join(kjv_pos, by = "id") |>
+    select(version, pos, t) |>
+    mutate(t = str_replace_all(str_to_lower(t), "jehovah|yahweh", "lord")) |>
+    separate_longer_delim(t, " ") |>
+    transmute(version, pos, stem = str_sub(t, 1, 5)) |>
+    distinct()
 
-kjv_tokens <- tokens |> filter(version == "KJV") |> select(pos, stem)
-idf <- kjv_tokens |> count(stem) |> transmute(stem, w = log(nrow(kjv_pos) / n))
+  kjv_tokens <- tokens |> filter(version == "KJV") |> select(pos, stem)
+  idf <- kjv_tokens |> count(stem) |> transmute(stem, w = log(nrow(kjv_pos) / n))
 
-weigh <- function(df) df |> left_join(idf, by = "stem") |> mutate(w = coalesce(w, log(nrow(kjv_pos))))
-kjv_total <- weigh(kjv_tokens) |> summarise(kjv_w = sum(w), .by = pos)
-other <- tokens |> filter(version != "KJV") |> weigh()
-other_total <- other |> summarise(own_w = sum(w), .by = c(version, pos))
+  weigh <- function(df) df |> left_join(idf, by = "stem") |> mutate(w = coalesce(w, log(nrow(kjv_pos))))
+  kjv_total <- weigh(kjv_tokens) |> summarise(kjv_w = sum(w), .by = pos)
+  other <- tokens |> filter(version != "KJV") |> weigh()
+  other_total <- other |> summarise(own_w = sum(w), .by = c(version, pos))
 
-neighbour_scores <- map(-2:2, \(k) {
-  other |>
-    mutate(kjv = pos + k) |>
-    inner_join(kjv_tokens, by = c("kjv" = "pos", "stem")) |>
-    summarise(shared = sum(w), .by = c(version, pos, kjv)) |>
-    mutate(k = k)
-}) |>
-  list_rbind() |>
-  left_join(other_total, by = c("version", "pos")) |>
-  left_join(kjv_total, by = c("kjv" = "pos")) |>
-  mutate(score = shared / (own_w + kjv_w - shared))
+  neighbour_scores <- map(-2:2, \(k) {
+    other |>
+      mutate(kjv = pos + k) |>
+      inner_join(kjv_tokens, by = c("kjv" = "pos", "stem")) |>
+      summarise(shared = sum(w), .by = c(version, pos, kjv)) |>
+      mutate(k = k)
+  }) |>
+    list_rbind() |>
+    left_join(other_total, by = c("version", "pos")) |>
+    left_join(kjv_total, by = c("kjv" = "pos")) |>
+    mutate(score = shared / (own_w + kjv_w - shared))
 
-own_scores <- neighbour_scores |> filter(k == 0) |> select(version, pos, own = score)
-best_scores <- neighbour_scores |>
-  arrange(desc(score)) |>
-  distinct(version, pos, .keep_all = TRUE) |>
-  select(version, pos, best = score, best_pos = kjv)
+  own_scores <- neighbour_scores |> filter(k == 0) |> select(version, pos, own = score)
+  best_scores <- neighbour_scores |>
+    arrange(desc(score)) |>
+    distinct(version, pos, .keep_all = TRUE) |>
+    select(version, pos, best = score, best_pos = kjv)
 
-suspects <- best_scores |>
-  left_join(own_scores, by = c("version", "pos")) |>
-  mutate(own = coalesce(own, 0)) |>
-  filter(best > own + 0.1) |>
-  left_join(kjv_pos, by = "pos") |>
-  left_join(kjv_pos |> rename(best_id = id), by = c("best_pos" = "pos")) |>
-  select(version, id, best_id, own, best) |>
-  arrange(version, id)
+  best_scores |>
+    left_join(own_scores, by = c("version", "pos")) |>
+    mutate(own = coalesce(own, 0)) |>
+    filter(best > own + 0.1) |>
+    left_join(kjv_pos, by = "pos") |>
+    left_join(kjv_pos |> rename(best_id = id), by = c("best_pos" = "pos")) |>
+    select(version, id, best_id, own, best) |>
+    arrange(version, id)
+}
 
-suspects |> count(version, name = "suspect_verses")
+check_alignment <- function(df) {
+  suspects <- find_suspects(df)
+  shifted_chapters <- suspects |> count(version, chapter = id %/% 1000) |> filter(n >= 4)
+  stopifnot(nrow(shifted_chapters) == 0)
+  suspects |> count(version, name = "suspect_verses")
+}
 
-shifted_chapters <- suspects |> count(version, chapter = id %/% 1000) |> filter(n >= 4)
-stopifnot(nrow(shifted_chapters) == 0)
+check_alignment(all_versions)
+```
+
+*Three more versions*
+
+Three public-domain Bibles are added in a second table, `ten_versions.csv`: the Berean Standard Bible (BSB, dedicated to the public domain in 2023), the Geneva Bible (GNV, 1599) and Rotherham's Emphasised Bible (RHM). `all_versions.csv` stays as it is, because the seven-version models and their folds were built on it.
+
+The files come from the [scrollmapper collection](https://github.com/scrollmapper/bible_databases) (`formats/csv/`), with one row per verse.
+
+```{r}
+read_scrollmapper <- function(file) {
+  read_csv(here("data", "raw", "scrollmapper", file), col_types = "ciic", na = character()) |>
+    mutate(b = match(Book, unique(Book)), id = as.integer(b * 1000000 + Chapter * 1000 + Verse)) |>
+    select(id, b, c = Chapter, v = Verse, t = Text)
+}
+
+bsb_raw <- read_scrollmapper("BSB.csv")
+gnv_raw <- read_scrollmapper("Geneva1599.csv")
+rhm_raw <- read_scrollmapper("Rotherham.csv")
+
+stopifnot(map_lgl(list(bsb_raw, gnv_raw, rhm_raw), \(df) max(df$b) == 66 && !anyDuplicated(df$id)))
+```
+
+**Version-specific markup.**
+
+-   **BSB** writes many numbers as digits, which would give it away at a glance. They are spelled out in the BSB's own style ("one hundred thirty"). It also has Psalm titles. The cuts were compared with the eBible.org edition, which marks titles separately, and agree with it for every Psalm.
+-   **GNV** has Psalm titles and the Psalm 119 letter names. Its 1599 spelling (*vpon*, *haue*, *sonne*) is kept, so this version is easy to recognise by spelling alone.
+-   **RHM** puts speaker labels and letter names in brackets and capitals (`[SHE]`, `[ALEPH.]`), which are removed. Words in ordinary brackets are part of the translation. Ellipses become spaces, like dashes.
+
+```{r}
+number_words <- function(n) {
+  small <- c("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+             "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
+             "eighteen", "nineteen")
+  tens <- c("", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+  if (n >= 1000000) return(str_squish(paste(number_words(n %/% 1000000), "million", number_words(n %% 1000000))))
+  if (n >= 1000) return(str_squish(paste(number_words(n %/% 1000), "thousand", number_words(n %% 1000))))
+  if (n >= 100) return(str_squish(paste(small[n %/% 100], "hundred", number_words(n %% 100))))
+  if (n >= 20) return(str_squish(paste(tens[n %/% 10], number_words(n %% 10))))
+  if (n == 0) "" else small[n]
+}
+
+spell_numbers <- function(t) {
+  str_replace_all(t, "\\d{1,3}(,\\d{3})+|\\d+", \(x) map_chr(parse_number(x), number_words))
+}
+
+stopifnot(
+  spell_numbers("12,000 and 603,550") == "twelve thousand and six hundred three thousand five hundred fifty",
+  spell_numbers("130, 90 and 666") == "one hundred thirty, ninety and six hundred sixty six"
+)
+
+# Psalm = number of title sentences, where the automatic cut is wrong
+bsb_title_sentences <- c("46" = 4, "52" = 3, "54" = 4, "85" = 2)
+gnv_title_sentences <- c("47" = 2, "58" = 3, "66" = 2, "70" = 2, "76" = 2, "141" = 1, "142" = 1)
+
+bsb_punct <- bsb_raw |>
+  mutate(t = spell_numbers(t)) |>
+  strip_psalm_titles(bsb_title_sentences)
+gnv_punct <- gnv_raw |>
+  mutate(t = t |>
+    str_replace_all("æ", "ae") |>
+    # The title of Psalm 18 runs into the first verse without a full stop
+    str_replace("(?<=of saul\\) and sayd), (?=I will loue thee)", ". ")) |>
+  strip_psalm_titles(gnv_title_sentences)
+rhm_punct <- rhm_raw |>
+  mutate(t = t |>
+    str_remove_all("\\[[A-Z][A-Z ,.:’'-]+\\]") |>
+    str_replace_all("…", " ") |>
+    spell_numbers() |>
+    str_squish())
+```
+
+**Verse numbering.** The rules are in `r/verse_alignment.csv`, in the same form as above.
+
+-   **GNV** starts several chapters elsewhere than the KJV does (Numbers 13 and 30, 1 Samuel 24, Job 39 to 41, Ecclesiastes 5 and 7, Song of Solomon 1 and 6, Daniel 4, Hosea 14, Haggai 2), so whole chapters there are off by one or more verses.
+-   **BSB** has the first line of some lists under the next verse in this file (mostly 1 Chronicles and Joshua). The verse divisions in the eBible.org edition of the same text show where those lines belong.
+-   **RHM** only differs in single verses.
+
+They were found by assigning every clause to the KJV verse whose wording (in KJV, WEB, ASV, DBY and WBT) it matches best, in reading order, and then reading each proposed change.
+
+```{r}
+version_levels <- c(levels(all_versions$version), "BSB", "GNV", "RHM")
+
+ten_versions <- align_and_clean(list(BSB = bsb_punct, GNV = gnv_punct, RHM = rhm_punct)) |>
+  left_join(verse_split, by = "id") |>
+  mutate(b = id %/% 1000000, c = id %/% 1000 %% 1000, v = id %% 1000) |>
+  bind_rows(all_versions |> mutate(version = as.character(version)) |> select(!c(grp, repeats_test))) |>
+  mutate(version = factor(version, levels = version_levels)) |>
+  arrange(id, version) |>
+  mark_repeats()
+
+ten_versions_wide <- ten_versions |>
+  pivot_wider(names_from = version, values_from = t)
+
+ten_versions_wide |>
+  summarise(across(BSB:RHM, \(x) sum(is.na(x)))) |>
+  pivot_longer(everything(), names_to = "version", values_to = "missing_verses")
+
+cat("Verses present in all ten versions:", nrow(drop_na(ten_versions_wide, KJV:RHM)), "\n")
+```
+
+`grp` and `repeats_test` are worked out again for this table, because the new versions repeat wording of their own.
+
+```{r}
+ten_versions |>
+  distinct(id, split, repeats_test) |>
+  count(split, repeats_test)
+```
+
+The alignment check from above, for the new versions.
+
+```{r}
+check_alignment(filter(ten_versions, version %in% c("KJV", "BSB", "GNV", "RHM")))
 ```
 
 *Check the output*
@@ -779,7 +905,7 @@ check_text <- function(t) {
 
 all_splits <- bind_rows(train = train, val = val, test = test, .id = "split")
 
-walk(list(all_splits$t, wbt_cln$t, bbe_cln$t, asv_cln$t, ylt_cln$t, all_versions$t), check_text)
+walk(list(all_splits$t, wbt_cln$t, bbe_cln$t, asv_cln$t, ylt_cln$t, all_versions$t, ten_versions$t), check_text)
 
 stopifnot(
   all(count(all_splits, id)$n == 2),                    # every verse has KJV + WEB
@@ -796,18 +922,22 @@ stopifnot(
   all(count(distinct(cv_folds, grp, fold), grp)$n == 1)
 )
 
-# The all-versions table has one row per KJV verse and carries the existing split and folds
-stopifnot(
-  setequal(all_versions_wide$id, kjv_cln$id),
-  all(count(all_versions, id, version)$n == 1),
-  setequal(filter(all_versions_wide, split == "test")$id, test$id),
-  setequal(filter(all_versions_wide, !is.na(fold))$id, cv_folds$id),
-  # Once the marked repeats are left out, no text is shared with the test set
-  !any(
-    filter(all_versions, coalesce(split, "") != "test", !repeats_test)$t %in%
-      filter(all_versions, split == "test")$t
+# The two all-versions tables have one row per KJV verse and carry the existing split and folds
+check_table <- function(long, wide) {
+  stopifnot(
+    setequal(wide$id, kjv_cln$id),
+    all(count(long, id, version)$n == 1),
+    setequal(filter(wide, split == "test")$id, test$id),
+    setequal(filter(wide, !is.na(fold))$id, cv_folds$id),
+    # Once the marked repeats are left out, no text is shared with the test set
+    !any(
+      filter(long, coalesce(split, "") != "test", !repeats_test)$t %in%
+        filter(long, split == "test")$t
+    )
   )
-)
+}
+check_table(all_versions, all_versions_wide)
+check_table(ten_versions, ten_versions_wide)
 
 # No text appears in more than one split
 shared_texts <- all_splits |>
@@ -850,4 +980,8 @@ ylt_cln |> write_csv(file.path(out_dir, "ylt_cln.csv"))
 # All seven versions: one row per verse and version, and one row per verse
 all_versions |> write_csv(file.path(out_dir, "all_versions.csv"), na = "")
 all_versions_wide |> write_csv(file.path(out_dir, "all_versions_wide.csv"), na = "")
+
+# The same with BSB, GNV and RHM
+ten_versions |> write_csv(file.path(out_dir, "ten_versions.csv"), na = "")
+ten_versions_wide |> write_csv(file.path(out_dir, "ten_versions_wide.csv"), na = "")
 ```

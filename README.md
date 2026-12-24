@@ -158,13 +158,14 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[analysis,dev]"
 ```
 
-1. **Get the data.** Download `t_kjv.csv`, `t_web.csv`, `t_bbe.csv`, `t_wbt.csv`, `t_asv.csv` and `t_ylt.csv` from the [Kaggle dataset](https://www.kaggle.com/datasets/oswinrh/bible) into `data/raw/`. Also copy `t_dby.csv` and `t_ylt.csv` from the archive's `bible_databases-master/` folder into `data/raw/bible_databases-master/` (the top-level copies of these two have verses damaged by spreadsheet software).
+1. **Get the data.** Download `t_kjv.csv`, `t_web.csv`, `t_bbe.csv`, `t_wbt.csv`, `t_asv.csv` and `t_ylt.csv` from the [Kaggle dataset](https://www.kaggle.com/datasets/oswinrh/bible) into `data/raw/`. Also copy `t_dby.csv` and `t_ylt.csv` from the archive's `bible_databases-master/` folder into `data/raw/bible_databases-master/` (the top-level copies of these two have verses damaged by spreadsheet software). Then put `BSB.csv`, `Geneva1599.csv` and `Rotherham.csv` from the [scrollmapper collection](https://github.com/scrollmapper/bible_databases/tree/59b18c5af5845728c275d5b7178ad0d024172b1f/formats/csv) into `data/raw/scrollmapper/`.
 2. **Clean and split (R).** You need R with the `tidyverse` (dplyr ≥ 1.1), `rsample` and `here` packages, plus Quarto.
    ```bash
    quarto render r/bible_clean.qmd
    ```
    This writes `d_bibles.csv`, `d_trn.csv`, `d_val.csv`, `d_test.csv`, `folds.csv`, `bbe_cln.csv` and `wbt_cln.csv` to `data/processed/`, plus `asv_cln.csv` and `ylt_cln.csv` (extra unlabelled text for training word vectors). The split uses a fixed seed (7392) and the folds another (2412). The revised cleaning changes the split, so to reproduce the paper's exact data use the script at commit `c2f7af8`.
    It also writes all seven versions (KJV, WEB, ASV, BBE, DBY, WBT, YLT) aligned to the KJV verse ids, for future work: `all_versions.csv` (one row per verse and version) and `all_versions_wide.csv` (one row per verse, one column per version). Both carry the existing `split` and `fold` of each verse, so a verse in the test set stays a test verse in every version. `grp` links verses that share their exact wording in any version, and `repeats_test` marks the ones outside the test set that are linked to a test verse; leave those out when training on more than KJV and WEB. Where a version divides or orders verses differently, its text is moved to the KJV verse with the same content, following the list in `r/verse_alignment.csv`. Text is empty where a version has no matching verse. The Darby (DBY) source file contains a different, modern translation for the whole book of Judges, so DBY has no Judges.
+   `ten_versions.csv` and `ten_versions_wide.csv` have the same layout and add the Berean Standard Bible (BSB), the Geneva Bible of 1599 (GNV, in its original spelling) and Rotherham's Emphasised Bible (RHM). Splits and folds are the same. `grp` and `repeats_test` are worked out again over all ten, so use the ones from the table you train on.
    To also write the case-preserving variant to `data/processed_case/`, run `quarto render r/bible_clean.qmd -P keep_case:true`.
 3. **Compare models by cross-validation (Python).**
    ```bash
@@ -191,11 +192,11 @@ Training runs comfortably on a CPU: the final 10-epoch fit takes about 2 minutes
 
 ## Limitations and next steps
 
-- KJV vs. WEB is a deliberately simple two-way choice. All seven versions in the dataset are now cleaned and aligned, ready for a classifier that covers more of them.
+- KJV vs. WEB is a deliberately simple two-way choice. All seven versions in the dataset, and three more, are now cleaned and aligned, ready for a classifier that covers more of them.
 - Short verses, and verses that differ by only a word or two, stay hard: there is little for any model to go on.
 - The test set has now been used, so further models can only be compared by cross-validation.
 - The figures above describe the original network, not the final CNN.
 
 ## License
 
-Code is released under the [MIT License](LICENSE). The data is not redistributed here; download it from Kaggle. The WEB, BBE and Webster's texts are in the public domain, as is the KJV outside the UK (where it is under Crown copyright).
+Code is released under the [MIT License](LICENSE). The data is not redistributed here; download it from the sources above. The WEB, BBE, Webster's, Berean Standard, Geneva and Rotherham texts are in the public domain, as is the KJV outside the UK (where it is under Crown copyright).
