@@ -12,6 +12,7 @@ To look at another export without replacing the bundled one, point
 
 from __future__ import annotations
 
+import functools
 import html
 import os
 import random
@@ -22,6 +23,7 @@ import numpy as np
 import pandas as pd
 from shiny import App, reactive, render, ui
 
+from game import MAX_SHOWN, PASSAGE, ROUNDS, Pool, Question, differences, levels_for
 from models import Explanation, load_model
 from versions import join_words, load_versions, select
 
@@ -117,21 +119,21 @@ def tag(code: str) -> ui.Tag:
     return ui.span(code, class_="tag", data_version=code, title=VERSIONS[code].title)
 
 
-def prob_bar(p: np.ndarray) -> ui.Tag:
+def prob_bar(p: np.ndarray, codes: Sequence[str] = CODES) -> ui.Tag:
     """Two versions share one split bar; more get one labelled bar each, most likely first."""
-    if TWO:
+    if len(codes) == 2:
         return ui.div(
             ui.div(
-                *[ui.div(class_="seg", data_version=c, style=f"flex-basis: {100 * q:.2f}%") for c, q in zip(CODES, p)],
+                *[ui.div(class_="seg", data_version=c, style=f"flex-basis: {100 * q:.2f}%") for c, q in zip(codes, p)],
                 class_="bar",
                 role="img",
-                aria_label=", ".join(f"P({c}) {pct(q)}" for c, q in zip(CODES, p)),
+                aria_label=", ".join(f"P({c}) {pct(q)}" for c, q in zip(codes, p)),
             ),
-            ui.div(*[ui.span(f"{c} {pct(q)}") for c, q in zip(CODES, p)], class_="bar-labels"),
+            ui.div(*[ui.span(f"{c} {pct(q)}") for c, q in zip(codes, p)], class_="bar-labels"),
         )
     cells = []
     for rank, i in enumerate(np.argsort(-p)):
-        code, top = CODES[i], " top" if rank == 0 else ""
+        code, top = codes[i], " top" if rank == 0 else ""
         cells += [
             ui.span(code, class_=f"name{top}", title=VERSIONS[code].title),
             ui.div(ui.div(class_="fill", data_version=code, style=f"width: {100 * p[i]:.2f}%"), class_="track"),
@@ -160,7 +162,7 @@ def word_view(ex: Explanation) -> ui.Tag:
     """The cleaned words, each shaded by how far deleting it moves the prediction."""
     if not ex.words:
         return ui.p("Nothing left to read after cleaning.", class_="note")
-    chips, top = [], CODES.index(ex.label)
+    chips, top = [], ex.classes.index(ex.label)
     for word, known, infl, side, p_wo in zip(ex.words, ex.known, ex.influence, ex.toward, ex.p_without):
         alpha = min(1.0, abs(infl) / 2.0) * 0.55
         alpha = alpha if alpha >= 0.04 else 0.0  # leave near-neutral words unshaded
@@ -260,8 +262,180 @@ def accuracy(counts: np.ndarray) -> float:
 
 
 # --------------------------------------------------------------------------- #
+# The game (rules in game.py)
+# --------------------------------------------------------------------------- #
+LEVELS = {lv.key: lv for lv in levels_for(CODES)}
+GAME_TAB = "Beat the model"
+
+
+@functools.cache
+def pool(key: str) -> Pool:
+    """Built when the game is first opened, so that it doesn't slow down the landing page."""
+    return Pool(verses, LEVELS[key])
+
+
+def ref(row: pd.Series) -> str:
+    return f"{BOOKS[row['book'] - 1]} {row['chapter']}:{row['verse']}"
+
+
+def passage(q: Question, shown: int) -> ui.Tag:
+    rows, parts = [verses.iloc[r] for r in q.rows[:shown]], []
+    for i, row in enumerate(rows):
+        new_chapter = i and row["chapter"] != rows[i - 1]["chapter"]
+        number = f"{row['chapter']}:{row['verse']}" if new_chapter else str(row["verse"])
+        parts += [ui.tags.sup(number) if shown > 1 else "", row["display"], " "]
+    return ui.p(*parts, class_="scripture passage")
+
+
+def scoreboard(rounds: Sequence[dict], current: int) -> ui.Tag:
+    you, machine = sum(r["you"] == r["truth"] for r in rounds), sum(r["model"] == r["truth"] for r in rounds)
+    return ui.div(ui.span(f"Round {current} of {ROUNDS}", class_="eyebrow inline"),
+                  ui.span("You ", ui.tags.b(you)), ui.span("Model ", ui.tags.b(machine)), class_="scoreboard")
+
+
+def answer_line(who: str, pick: str, truth: str) -> ui.Tag:
+    ok = pick == truth
+    return ui.div(ui.span(who, class_="who"), tag(pick),
+                  ui.span("✓ correct" if ok else "✗ wrong", class_=f"outcome {'ok' if ok else 'bad'}"), class_="answer")
+
+
+def game_start() -> ui.Tag:
+    cards = [
+        ui.div(
+            ui.h3(lv.name),
+            ui.p(lv.blurb),
+            ui.div(*[tag(c) for c in lv.choices], class_="tags"),
+            ui.p(f"The model gets {100 * pool(key).accuracy[0]:.0f}% right from one verse. "
+                 f"Guessing would get {100 / len(lv.choices):.0f}%.", class_="note"),
+            ui.input_action_button(f"play_{key}", "Play", class_="btn-main game-nav", aria_label=f"Play: {lv.name}"),
+            class_="vcard level",
+        )
+        for key, lv in LEVELS.items() if pool(key).playable
+    ]
+    return ui.div(
+        ui.h2("Can you beat the model?", class_="ref"),
+        ui.p(f"Read a Bible verse and guess which translation it comes from. The model gets the same words and the same "
+             f"choices. After each of the {ROUNDS} rounds you see what it answered and why. No Bible knowledge needed: "
+             "it's all in the style.", class_="game-intro"),
+        ui.div(*cards, class_="levels"),
+        ui.p("The model never trained on the verses it plays: its answers come from cross-validation. "
+             "Verses set aside for the final test are skipped.", class_="note"),
+    )
+
+
+def game_question(q: Question, shown: int, rounds: Sequence[dict]) -> ui.Tag:
+    more = (ui.input_action_button("more_text", "Show the next verse too", class_="btn-quiet") if shown < MAX_SHOWN
+            else ui.span(f"That's the limit of {MAX_SHOWN} verses.", class_="note"))
+    return ui.div(
+        scoreboard(rounds, len(rounds) + 1),
+        ui.div(ui.p(ref(verses.iloc[q.rows[0]]), class_="eyebrow"), passage(q, shown),
+               ui.div(more, ui.span("The model reads whatever you read.", class_="note"), class_="more"), class_="vcard"),
+        ui.h2("Which version is this?", class_="ask"),
+        ui.div(*[ui.input_action_button(
+            f"guess_{c}",
+            ui.TagList(ui.span(tag(c), ui.span(VERSIONS[c].title, class_="option-name"), class_="option-head"),
+                       ui.span(VERSIONS[c].clue, class_="option-clue")),
+            class_="option game-nav") for c in q.choices], class_="options" + (" pairs" if len(q.choices) == 4 else "")),
+    )
+
+
+def reading_on(q: Question, shown: int) -> ui.Tag:
+    """The probability of the true version as the model reads more of the passage."""
+    k = q.choices.index(q.truth)
+    label_at = {1, shown, PASSAGE}
+    columns = []
+    for n, p in enumerate(q.p[:, k], start=1):
+        tip = f"After {n} verse{'s' if n > 1 else ''}: {q.truth} {pct(p)}, model says {q.model_pick(n)}"
+        columns.append(ui.div(
+            ui.span((">99%" if p > .995 else f"{100 * p:.0f}%") if n in label_at else "", class_="value"),
+            ui.div(class_="column", data_version=q.truth, style=f"height: {max(1.0, 90 * p):.1f}px"),
+            ui.span(str(n), class_="n"),
+            class_="step" + (" now" if n == shown else ""), title=tip, tabindex="0", role="img", aria_label=tip))
+    average = pool(next(k for k, lv in LEVELS.items() if lv.choices == q.choices)).accuracy
+    return ui.div(
+        ui.p("What if it read on?", class_="eyebrow"),
+        ui.p(f"How sure the model is that this is the {q.truth} after reading 1 to {PASSAGE} verses of the passage.",
+             class_="chart-title"),
+        ui.div(*columns, class_="columns"),
+        ui.p(f"Across all passages with these choices, it is right {100 * average[0]:.0f}% of the time after one verse, "
+             f"{100 * average[4]:.0f}% after five and {100 * average[-1]:.0f}% after {PASSAGE}.", class_="note"),
+        class_="vcard",
+    )
+
+
+def game_reveal(q: Question, shown: int, rounds: Sequence[dict]) -> ui.Tag:
+    row, done = verses.iloc[q.rows[0]], len(rounds) == ROUNDS
+    you, machine, p = rounds[-1]["you"], rounds[-1]["model"], q.p[shown - 1]
+    headline = {
+        (True, True): "You both got it.", (True, False): "You beat the model on this one.",
+        (False, True): "The model got this one.", (False, False): "This one fooled you both.",
+    }[you == q.truth, machine == q.truth]
+
+    ex = model.explain(row["display"], among=q.choices)
+    first = "" if shown == 1 else " of the first verse"
+    why = [
+        ui.p("The model's answer", class_="eyebrow"), prob_bar(p, q.choices),
+        ui.p(f"Word influence{first}", class_="eyebrow"), word_view(ex),
+        ui.p("A word is tinted in the color of the version it points to; the stronger the tint, the more it matters. "
+             f"The shading comes from the {FULL_MODEL}, which has seen this verse. The answer above comes from a "
+             "cross-validation model that has not.", class_="note"),
+    ]
+
+    same_verse = verses[verses["id"] == row["id"]].set_index("version")["display"]
+    others = []
+    for c in q.choices:
+        if c == q.truth:
+            continue
+        words = [ui.tags.mark(w) if changed else w for w, changed in differences(same_verse[c], row["display"])]
+        others.append(ui.div(ui.div(tag(c), ui.span(VERSIONS[c].name, class_="edition"), class_="card-head"),
+                             ui.p(*[x for w in words for x in (w, " ")], class_="scripture"), class_="other"))
+    return ui.div(
+        scoreboard(rounds, len(rounds)),
+        ui.div(
+            ui.div(ui.h2(headline, class_="ask"),
+                   ui.p("It's the ", ui.tags.b(VERSIONS[q.truth].name), f" ({VERSIONS[q.truth].year}).", class_="truth"),
+                   aria_live="polite"),
+            ui.div(answer_line("You", you, q.truth), answer_line("Model", machine, q.truth), class_="answers"),
+            ui.input_action_button("next_round", "See the final score" if done else "Next verse", class_="btn-main game-nav"),
+            class_="reveal-head",
+        ),
+        ui.div(ui.div(tag(q.truth), ui.span(ref(row), class_="edition"), class_="card-head"), passage(q, shown), class_="vcard"),
+        ui.div(
+            ui.div(ui.div(*why, class_="vcard"), reading_on(q, shown), class_="stack"),
+            ui.div(ui.p(f"{ref(row)} in the other versions", class_="eyebrow"), *others,
+                   ui.p(f"Marked words are not in the {q.truth} wording.", class_="note"), class_="vcard"),
+            class_="two-col",
+        ),
+    )
+
+
+def game_over(rounds: Sequence[dict]) -> ui.Tag:
+    you, machine = sum(r["you"] == r["truth"] for r in rounds), sum(r["model"] == r["truth"] for r in rounds)
+    headline = "You beat the model." if you > machine else "A draw." if you == machine else "The model wins."
+    recap = [ui.tags.tr(ui.tags.td(r["ref"]), ui.tags.td(tag(r["truth"])),
+                        *[ui.tags.td(tag(r[who]), ui.span(" ✓" if r[who] == r["truth"] else " ✗",
+                                                          class_=f"outcome {'ok' if r[who] == r['truth'] else 'bad'}"))
+                          for who in ("you", "model")]) for r in rounds]
+    head = ui.tags.tr(*[ui.tags.th(t, scope="col") for t in ("Verse", "Version", "You", "Model")])
+    return ui.div(
+        ui.h2(headline, class_="ref"),
+        ui.div(*[ui.div(ui.div(f"{n} / {ROUNDS}", class_="figure"), ui.div(who, class_="note"), class_="stat")
+                 for who, n in (("You", you), ("Model", machine))], class_="stats final"),
+        ui.tags.table(ui.tags.thead(head), ui.tags.tbody(*recap), class_="recap"),
+        ui.div(ui.input_action_button("again", "Play again", class_="btn-main game-nav"),
+               ui.input_action_button("levels", "Choose another level", class_="btn-quiet game-nav"), class_="after"),
+        ui.p(f"{ROUNDS} rounds leave a lot to chance. The Results tab shows how the model does on every held-out verse.",
+             class_="note"),
+        aria_live="polite",
+    )
+
+
+# --------------------------------------------------------------------------- #
 # Layout
 # --------------------------------------------------------------------------- #
+# Some held-out predictions are enough to offer the tab; the levels are worked out when it is opened.
+HAS_GAME = bool((_scored & ~_shared & (verses["split"] != "test").to_numpy()).sum() >= 1000)
+
 metrics = model.spec.get("metrics") or []
 model_line = [ui.span("Model", class_="eyebrow inline"), ui.span(model.name, class_="model-name")]
 model_line += [ui.span(f"{100 * m['value']:.1f}% {m['label']}") for m in metrics]
@@ -287,6 +461,8 @@ masthead = ui.div(
         class_="lede",
     ),
     ui.div(*model_line, class_="model-line"),
+    *([ui.div(ui.input_action_link("open_game", "Can you beat the model? Play a quick guessing game"), class_="play-link")]
+      if HAS_GAME else []),
     *banner,
     class_="masthead",
 )
@@ -342,6 +518,9 @@ results = ui.nav_panel(
 )
 
 
+game_panel = ui.nav_panel(GAME_TAB, ui.div(ui.output_ui("game_view"), id="game"))
+
+
 def about_panel() -> ui.Tag:
     score = "; ".join(f"**{100 * m['value']:.1f} %** {m['label']}" for m in metrics) or "no score reported yet"
     sealed = (
@@ -351,6 +530,12 @@ def about_panel() -> ui.Tag:
         else "The test set has been opened, so test verses show the final model's predictions."
     )
     test_note = "" if SEALED else f" Test verses are scored by the {FULL_MODEL}."
+    game_note = (
+        f"- In *{GAME_TAB}*, the answers are the same held-out predictions, narrowed down to the versions on offer.\n"
+        "  For several verses, the model adds up its log-probabilities.\n"
+        if HAS_GAME
+        else ""
+    )
     left_out = (
         "Verses that read the same in both translations are left out, since nothing could tell them apart."
         if TWO
@@ -369,7 +554,7 @@ def about_panel() -> ui.Tag:
 - Under *Look up a verse*, every headline prediction is for a verse the model never trained on.{test_note}
   Training verses are scored by cross-validation: the model that made the prediction was trained on the
   other four-fifths of the data. The {FULL_MODEL} has seen those verses, so its own figure is shown underneath for comparison.
-- Word shading deletes each word in turn and measures the change in the model's log-odds.
+{game_note}- Word shading deletes each word in turn and measures the change in the model's log-odds.
 
 ### Data and cleaning
 
@@ -398,6 +583,17 @@ def version_colors() -> str:
 footer_note = f"The {join_words(CODES, 'and')} texts are in the public domain"
 footer_note += " (the KJV is under Crown copyright in the UK)." if "KJV" in CODES else "."
 
+# A new round starts at the top of the game, wherever the button was.
+SCROLL_TO_GAME = """
+document.addEventListener("click", e => {
+  if (e.target.closest(".game-nav"))
+    setTimeout(() => {
+      const game = document.getElementById("game");
+      if (game.getBoundingClientRect().top < 0) game.scrollIntoView({behavior: "smooth", block: "start"});
+    }, 300);
+});
+"""
+
 # On a phone the details sit below the list, so bring them into view after a pick.
 SCROLL_TO_DETAIL = """
 document.addEventListener("change", e => {
@@ -416,10 +612,11 @@ app_ui = ui.page_fixed(
         ),
         ui.tags.style((HERE / "style.css").read_text(encoding="utf-8") + version_colors()),
         ui.tags.script(SCROLL_TO_DETAIL),
+        ui.tags.script(SCROLL_TO_GAME),
         ui.tags.meta(name="description", content=f"An interactive Bible version classifier: {join_words(CODES, 'or')}?"),
     ),
     masthead,
-    ui.navset_underline(explore, own_text, *([results] if CONFUSION[False].any() else []),
+    ui.navset_underline(explore, own_text, *([game_panel] if HAS_GAME else []), *([results] if CONFUSION[False].any() else []),
                         ui.nav_panel("About", about_panel()), id="tabs"),
     ui.div(
         ui.a("Source on GitHub", href=REPO_URL, target="_blank"),
@@ -568,6 +765,91 @@ def server(input, output, session):
             ui.p("Word influence", class_="eyebrow"),
             word_view(ex),
         )
+
+    # The game. `question` is None on the start screen; a round is over once its answer is in `rounds`.
+    level = reactive.value(None)
+    question = reactive.value(None)
+    shown_verses = reactive.value(1)
+    rounds = reactive.value([])  # one dict per answered round: ref, truth, you, model
+    finished = reactive.value(False)
+    used: set[int] = set()  # verse ids already asked in this visit
+
+    def deal() -> None:
+        q = pool(level()).draw(random.Random(), used)
+        used.add(int(verses["id"].iloc[q.rows[0]]))
+        question.set(q)
+        shown_verses.set(1)
+
+    def start_game(key: str) -> None:
+        level.set(key)
+        rounds.set([])
+        finished.set(False)
+        deal()
+
+    def answered() -> bool:
+        """Whether the current question has been answered (each round adds one entry)."""
+        return bool(rounds()) and rounds()[-1]["question"] is question()
+
+    @reactive.effect
+    @reactive.event(input.open_game)
+    def _():
+        ui.update_navset("tabs", selected=GAME_TAB)
+
+    for key in LEVELS:
+        def make_play(key=key):
+            @reactive.effect
+            @reactive.event(input[f"play_{key}"])
+            def _():
+                start_game(key)
+        make_play()
+
+    for code in CODES:
+        def make_guess(code=code):
+            @reactive.effect
+            @reactive.event(input[f"guess_{code}"])
+            def _():
+                q = question()
+                if q is None or answered():  # a double click
+                    return
+                rounds.set(rounds() + [dict(question=q, ref=ref(verses.iloc[q.rows[0]]), truth=q.truth, you=code,
+                                            model=q.model_pick(shown_verses()))])
+        make_guess()
+
+    @reactive.effect
+    @reactive.event(input.more_text)
+    def _():
+        if not answered():
+            shown_verses.set(min(shown_verses() + 1, MAX_SHOWN))
+
+    @reactive.effect
+    @reactive.event(input.next_round)
+    def _():
+        if not answered():
+            return
+        if len(rounds()) == ROUNDS:
+            finished.set(True)
+        else:
+            deal()
+
+    @reactive.effect
+    @reactive.event(input.again)
+    def _():
+        start_game(level())
+
+    @reactive.effect
+    @reactive.event(input.levels)
+    def _():
+        question.set(None)
+        finished.set(False)
+
+    @render.ui
+    def game_view():
+        q = question()
+        if q is None:
+            return game_start()
+        if finished():
+            return game_over(rounds())
+        return (game_reveal if answered() else game_question)(q, shown_verses(), rounds())
 
 
 app = App(app_ui, server)

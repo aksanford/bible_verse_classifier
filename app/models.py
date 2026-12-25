@@ -105,21 +105,25 @@ class AppModel:
         """log(P(class k) / P(any other class))."""
         return _log_odds(self.scores(cleaned), k)
 
-    def explain(self, text: str) -> Explanation:
-        """Predict ``text`` and score each word by deleting it (leave-one-out)."""
+    def explain(self, text: str, among: Sequence[str] | None = None) -> Explanation:
+        """Predict ``text`` and score each word by deleting it (leave-one-out).
+
+        ``among`` narrows the answer down to some of the versions.
+        """
+        classes = list(among or self.classes)
         words = clean(text).split()
         n = len(words) if self.max_words is None else min(len(words), self.max_words)
         variants = [" ".join(words)] + [" ".join(words[:i] + words[i + 1 :]) for i in range(n)]
-        s = self.scores(variants)
+        s = self.scores(variants)[:, [self.classes.index(c) for c in classes]]
         p = np.exp(_log_softmax(s))
         top = int(p[0].argmax())
         z = _log_odds(s, top)
         influence = z[0] - z[1:]
         gain = p[0] - p[1:]  # probability each version owes to the word
         gain[:, top] = -np.inf
-        toward = [self.classes[top if infl >= 0 else int(g.argmax())] for infl, g in zip(influence, gain)]
+        toward = [classes[top if infl >= 0 else int(g.argmax())] for infl, g in zip(influence, gain)]
         return Explanation(
-            classes=self.classes,
+            classes=classes,
             p=p[0],
             words=words[:n],
             known=[self.is_known(w) for w in words[:n]],

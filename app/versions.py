@@ -1,7 +1,7 @@
 """The Bible versions the app knows how to show.
 
-``versions.json`` holds one entry per version code: its name, year, color, and
-John 3:16 as sample text. Entries without a color are samples only (Geneva,
+``versions.json`` holds one entry per version code: its name, year, color, a
+clue to its style for the game, and John 3:16 as sample text. Entries without a color are samples only (Geneva,
 Douay-Rheims and Tyndale, which are not in the dataset). The model decides which of them are in play: every
 part of the app is built from the ``classes`` listed in ``model/model.json``.
 Listing a version here does not make the model predict it; versions the model
@@ -23,6 +23,7 @@ class Version:
     year: str
     sample: str
     color: str | None = None
+    clue: str = ""  # how to recognise it, shown in the game
 
     @property
     def title(self) -> str:
