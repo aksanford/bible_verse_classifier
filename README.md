@@ -119,7 +119,8 @@ Not reliably. Keeping capitals gained 0.45 points with the original cleaning, mo
 │   ├── pretrained.py  # pretrained word vectors (GloVe, fastText, Bible word2vec)
 │   ├── embedding_cv.py # phase 2 runner: learned vs pretrained embeddings
 │   ├── hf.py          # phase 4: fine-tuning transformers on one fold, resumable
-│   └── versions_cv.py # seven-version CNN: data without shared wording, network, scoring
+│   ├── versions_cv.py # seven-version CNN: data without shared wording, network, scoring
+│   └── passages.py    # phase 6: several verses at once, chapter folds, combining predictions
 ├── scripts/
 │   ├── train.py           # train the paper's original network and report test metrics
 │   ├── case_experiment.py # capitalization / punctuation experiment (10 seeds)
@@ -128,6 +129,7 @@ Not reliably. Keeping capitals gained 0.45 points with the original cleaning, mo
 │   ├── ensemble_cv.py     # phase 5: combine models from their out-of-fold predictions
 │   ├── train_final_cnn.py  # final model: tuned CNN on all non-test data, one test look
 │   ├── tune_versions_cnn.py, train_versions_cnn.py, versions_linear.py  # seven-version models
+│   ├── passage_cv.py, passage_report.py, passage_figure.py  # phase 6: several verses as input
 │   └── export_app_model.py # export a model + verse table for the app
 ├── app/               # Shiny app (Shinylive: runs in the browser, deployed to GitHub Pages)
 │   ├── app.py, style.css
@@ -142,6 +144,7 @@ Not reliably. Keeping capitals gained 0.45 points with the original cleaning, mo
 ├── tests/             # unit tests for data loading, folds, baselines and the app runtime
 ├── docs/experiment_results.md  # full results: cleaning, capitalization, cross-validation
 ├── docs/seven_versions.md      # work in progress: telling seven versions apart
+├── docs/passages.md           # phase 6: accuracy against the number of verses given
 ├── docs/experiment_plan.md     # design of the cross-validation experiment
 ├── docs/figures/      # figures used in this README
 ├── docs/results/      # per-run results (capitalization experiments, cv/ for cross-validation)
@@ -193,7 +196,7 @@ Training runs comfortably on a CPU: the final 10-epoch fit takes about 2 minutes
 ## Limitations and next steps
 
 - KJV vs. WEB is a deliberately simple two-way choice. All seven versions in the dataset, and three more, are now cleaned and aligned, ready for a classifier that covers more of them.
-- Short verses, and verses that differ by only a word or two, stay hard: there is little for any model to go on.
+- Short verses, and verses that differ by only a word or two, stay hard: there is little for any model to go on. Several verses together are much easier: in cross-validation the KJV/WEB network goes from 93.1 % with one verse to 99.2 % with three ([details](docs/passages.md)).
 - The test set has now been used, so further models can only be compared by cross-validation.
 - The figures above describe the original network, not the final CNN.
 

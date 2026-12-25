@@ -31,6 +31,7 @@ import pandas as pd
 
 from . import config
 from .cv import early_stopping_split
+from .passages import join_verses, random_passages
 
 ALL_VERSIONS_FILE = "all_versions.csv"
 VERSIONS = ("KJV", "WBT", "ASV", "DBY", "YLT", "BBE", "WEB")
@@ -57,6 +58,7 @@ DEFAULTS = {
     "phrase_min_count": 2,  # phrases seen less often in training get no weight
     "phrase_init": 0.0,  # start those weights at this multiple of their naive-Bayes log-count ratios
     "phrase_dropout": 0.0,
+    "passages": 0,  # > 1: each epoch also trains on every chapter cut into random runs of 2 to this many verses
     "ema": 0.0,  # > 0: score and keep an exponential moving average of the weights with this decay
 }
 
@@ -276,6 +278,16 @@ def predict(model, X: np.ndarray, batch_size: int = 512, phrases: PhraseTable | 
     return out
 
 
+def add_passages(X: np.ndarray, lengths: np.ndarray, Y: np.ndarray, part: pd.DataFrame, max_verses: int, rng: np.random.Generator):
+    """``(X, lengths, Y)`` with random passages of the same verses added after the single verses."""
+    rows = random_passages(part, max_verses, rng)
+    joined = join_verses(X, rows)
+    width = max(X.shape[1], joined.shape[1] + PAD_MARGIN)
+    both = np.zeros((len(X) + len(rows), width), dtype=X.dtype)
+    both[: len(X), : X.shape[1]], both[len(X) :, : joined.shape[1]] = X, joined
+    return both, np.concatenate([lengths, (joined != 0).sum(axis=1)]), np.concatenate([Y, Y[[r[0] for r in rows]]])
+
+
 def fit_network(train_part: pd.DataFrame, versions: Sequence[str], p: Mapping, seed: int, max_epochs: int = 20, patience: int = 2):
     """Train one CNN on the unique rows of ``train_part``; return ``(model, vocab, info)``.
 
@@ -296,10 +308,16 @@ def fit_network(train_part: pd.DataFrame, versions: Sequence[str], p: Mapping, s
         data[name] = X, (X != 0).sum(axis=1), np.eye(len(versions), dtype=np.float32)[part["version"].map(code)]
     X, lengths, Y = data["fit"]
     Xe, _, Ye = data["es"]
+    singles = X, lengths, Y  # phrases are counted on single verses, so each occurrence counts once
+    if p["passages"]:
+        if p["by_verse"]:
+            raise ValueError("passages cannot be combined with by_verse")
+        Xe, _, Ye = add_passages(*data["es"], es_part, p["passages"], np.random.default_rng(seed))
 
     keras.utils.set_random_seed(seed)
     rng = np.random.default_rng(seed)
-    steps = int(np.ceil(len(X) / p["batch_size"])) + 1
+    n_examples = len(X) + (len(random_passages(fit_part, p["passages"], np.random.default_rng(seed))) if p["passages"] else 0)
+    steps = int(np.ceil(n_examples / p["batch_size"])) + 1
     phrases = PhraseTable(X, p["phrases"], p["phrase_min_count"]) if p["phrases"] else None
     model = build_network(len(vocab) + 2, len(versions), p, steps, n_phrases=len(phrases) if phrases else 0)
     model.phrases = phrases
@@ -324,6 +342,8 @@ def fit_network(train_part: pd.DataFrame, versions: Sequence[str], p: Mapping, s
 
     best, best_weights, history = np.inf, None, []
     for epoch in range(1, (p["decay_epochs"] or max_epochs) + 1):
+        if p["passages"]:
+            X, lengths, Y = add_passages(*singles, fit_part, p["passages"], rng)
         if p["by_verse"]:
             batches = verse_batches(fit_part["id"].to_numpy(), lengths, p["batch_size"], rng)
         else:
@@ -348,7 +368,7 @@ def fit_network(train_part: pd.DataFrame, versions: Sequence[str], p: Mapping, s
     model.set_weights(best_weights)
     top = min(history, key=lambda h: h["es_loss"])
     info = {
-        "n_fit": len(X), "vocab": len(vocab), "params": int(model.count_params()), "epochs_run": len(history),
+        "n_fit": len(fit_part), "vocab": len(vocab), "params": int(model.count_params()), "epochs_run": len(history),
         "best_epoch": top["epoch"], "es_loss": top["es_loss"], "es_acc": top["es_acc"], "seconds": round(time.time() - t0, 1),
     }
     return model, vocab, info
