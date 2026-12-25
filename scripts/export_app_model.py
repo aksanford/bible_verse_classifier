@@ -5,7 +5,8 @@ TensorFlow. This script writes the model in the app's own format
 (``app/model/model.json`` + weights + vocabulary, read by ``app/models.py``),
 checks that the app's NumPy runtime reproduces the original model on every
 verse, and writes ``app/data/verses.csv.gz`` with each verse's display text
-and held-out probabilities for every version (``p_<version>``).
+and held-out probabilities for every version (``p_<version>``). It ends with
+``scripts/build_explore_data.py``, which works out the numbers of the Explore tab.
 
 While the test set is sealed (the default), test verses are listed with their
 text only: nothing is scored on them. Pass ``--unseal-test`` only once the
@@ -52,7 +53,9 @@ from bible_verse_classifier.cv import iter_folds, load_folds, cv_pool
 from bible_verse_classifier.data import load_splits, load_version_splits
 
 APP_DIR = config.PROJECT_ROOT / "app"
-sys.path.insert(0, str(APP_DIR))
+sys.path[:0] = [str(APP_DIR), str(Path(__file__).resolve().parent)]
+from build_explore_data import build as build_explore_data  # noqa: E402
+from explore import DATA_FILE  # noqa: E402
 from models import load_model  # noqa: E402
 from textclean import clean, strip_markup  # noqa: E402
 from versions import load_versions, select  # noqa: E402
@@ -444,6 +447,12 @@ def main() -> None:
     (args.out_dir / "data").mkdir(exist_ok=True)
     table.to_csv(args.out_dir / "data" / "verses.csv.gz", index=False, compression={"method": "gzip", "mtime": 0})
     print(f"Wrote {len(table):,} verses" + ("" if args.unseal_test else " (test verses listed without predictions)"))
+
+    # 5. The slower numbers of the Explore tab. The tab needs held-out predictions, so it is left out without them.
+    if oof is not None:
+        build_explore_data(args.out_dir)
+    else:
+        (args.out_dir / "data" / DATA_FILE).unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

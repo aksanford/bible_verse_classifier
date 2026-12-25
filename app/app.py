@@ -23,8 +23,10 @@ import numpy as np
 import pandas as pd
 from shiny import App, reactive, render, ui
 
+import explore
 from game import MAX_SHOWN, PASSAGE, ROUNDS, Pool, Question, differences, levels_for
 from models import Explanation, load_model
+from textclean import clean
 from versions import join_words, load_versions, select
 
 HERE = Path(__file__).parent
@@ -41,6 +43,7 @@ STATUS = model.display.get("status", "preview")  # preview (a stand-in), candida
 SEALED = model.spec.get("test_sealed", True)
 FULL_MODEL = {"final": "final model", "candidate": "full model"}.get(STATUS, "stand-in model")
 P_COLS = [f"p_{c}" for c in CODES]
+NUMBER_WORDS = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine"}
 
 # One row per verse and version. The p_ columns are held-out predictions: from cross-validation, or from
 # the final model for test verses once the test set is open. They are empty where there is none.
@@ -119,8 +122,12 @@ def tag(code: str) -> ui.Tag:
     return ui.span(code, class_="tag", data_version=code, title=VERSIONS[code].title)
 
 
-def prob_bar(p: np.ndarray, codes: Sequence[str] = CODES) -> ui.Tag:
-    """Two versions share one split bar; more get one labelled bar each, most likely first."""
+def prob_bar(p: np.ndarray, codes: Sequence[str] = CODES, before: np.ndarray | None = None) -> ui.Tag:
+    """Two versions share one split bar; more get one labelled bar each, most likely first.
+
+    With ``before``, the bars keep the order of the versions, so that they can be watched while they change,
+    and a tick marks each earlier value.
+    """
     if len(codes) == 2:
         return ui.div(
             ui.div(
@@ -132,11 +139,12 @@ def prob_bar(p: np.ndarray, codes: Sequence[str] = CODES) -> ui.Tag:
             ui.div(*[ui.span(f"{c} {pct(q)}") for c, q in zip(codes, p)], class_="bar-labels"),
         )
     cells = []
-    for rank, i in enumerate(np.argsort(-p)):
-        code, top = codes[i], " top" if rank == 0 else ""
+    for i in np.argsort(-p) if before is None else range(len(codes)):
+        code, top = codes[i], " top" if i == p.argmax() else ""
+        was = [] if before is None else [ui.div(class_="was", style=f"left: {100 * before[i]:.2f}%", title=f"Before: {pct(before[i])}")]
         cells += [
             ui.span(code, class_=f"name{top}", title=VERSIONS[code].title),
-            ui.div(ui.div(class_="fill", data_version=code, style=f"width: {100 * p[i]:.2f}%"), class_="track"),
+            ui.div(ui.div(class_="fill", data_version=code, style=f"width: {100 * p[i]:.2f}%"), *was, class_="track"),
             ui.span(pct(p[i]), class_=f"value{top}"),
         ]
     return ui.div(*cells, class_="prob-rows")
@@ -158,10 +166,8 @@ def verdict(p: np.ndarray, truth: str | None = None, same_as: Sequence[str] = ()
     return ui.div(*parts, class_="verdict")
 
 
-def word_view(ex: Explanation) -> ui.Tag:
-    """The cleaned words, each shaded by how far deleting it moves the prediction."""
-    if not ex.words:
-        return ui.p("Nothing left to read after cleaning.", class_="note")
+def word_chips(ex: Explanation) -> list[str]:
+    """Each cleaned word as HTML, tinted by its influence, with the numbers on hover."""
     chips, top = [], ex.classes.index(ex.label)
     for word, known, infl, side, p_wo in zip(ex.words, ex.known, ex.influence, ex.toward, ex.p_without):
         alpha = min(1.0, abs(infl) / 2.0) * 0.55
@@ -173,8 +179,15 @@ def word_view(ex: Explanation) -> ui.Tag:
             f'<span class="w{"" if known else " unk"}" style="--a:{alpha:.3f}" data-version="{side}" '
             f'title="{html.escape(tip)}">{html.escape(word)}</span>'
         )
+    return chips
+
+
+def word_view(ex: Explanation) -> ui.Tag:
+    """The cleaned words, each shaded by how far deleting it moves the prediction."""
+    if not ex.words:
+        return ui.p("Nothing left to read after cleaning.", class_="note")
     note = [ui.p(f"Only the first {len(ex.words)} words are read.", class_="note")] if ex.truncated else []
-    return ui.div(ui.div(ui.HTML(" ".join(chips)), class_="words"), *note)
+    return ui.div(ui.div(ui.HTML(" ".join(word_chips(ex))), class_="words"), *note)
 
 
 def shading_key() -> ui.Tag:
@@ -266,6 +279,8 @@ def accuracy(counts: np.ndarray) -> float:
 # --------------------------------------------------------------------------- #
 LEVELS = {lv.key: lv for lv in levels_for(CODES)}
 GAME_TAB = "Beat the model"
+# Some held-out predictions are enough to offer the tab; the levels are worked out when it is opened.
+HAS_GAME = bool((_scored & ~_shared & (verses["split"] != "test").to_numpy()).sum() >= 1000)
 
 
 @functools.cache
@@ -339,24 +354,29 @@ def game_question(q: Question, shown: int, rounds: Sequence[dict]) -> ui.Tag:
     )
 
 
+def column_chart(values: np.ndarray, tips: Sequence[str], now: int, version: str | None = None) -> ui.Tag:
+    """One column per number of verses read. The first, the last and the current one are labelled."""
+    columns = []
+    for n, (v, tip) in enumerate(zip(values, tips), start=1):
+        columns.append(ui.div(
+            ui.span((">99%" if v > .995 else f"{100 * v:.0f}%") if n in {1, now, len(values)} else "", class_="value"),
+            ui.div(class_="column", data_version=version, style=f"height: {max(1.0, 90 * v):.1f}px"),
+            ui.span(str(n), class_="n"),
+            class_="step" + (" now" if n == now else ""), title=tip, tabindex="0", role="img", aria_label=tip))
+    return ui.div(*columns, class_="columns")
+
+
 def reading_on(q: Question, shown: int) -> ui.Tag:
     """The probability of the true version as the model reads more of the passage."""
-    k = q.choices.index(q.truth)
-    label_at = {1, shown, PASSAGE}
-    columns = []
-    for n, p in enumerate(q.p[:, k], start=1):
-        tip = f"After {n} verse{'s' if n > 1 else ''}: {q.truth} {pct(p)}, model says {q.model_pick(n)}"
-        columns.append(ui.div(
-            ui.span((">99%" if p > .995 else f"{100 * p:.0f}%") if n in label_at else "", class_="value"),
-            ui.div(class_="column", data_version=q.truth, style=f"height: {max(1.0, 90 * p):.1f}px"),
-            ui.span(str(n), class_="n"),
-            class_="step" + (" now" if n == shown else ""), title=tip, tabindex="0", role="img", aria_label=tip))
+    p = q.p[:, q.choices.index(q.truth)]
+    tips = [f"After {n} verse{'s' if n > 1 else ''}: {q.truth} {pct(v)}, model says {q.model_pick(n)}"
+            for n, v in enumerate(p, start=1)]
     average = pool(next(k for k, lv in LEVELS.items() if lv.choices == q.choices)).accuracy
     return ui.div(
         ui.p("What if it read on?", class_="eyebrow"),
         ui.p(f"How sure the model is that this is the {q.truth} after reading 1 to {PASSAGE} verses of the passage.",
              class_="chart-title"),
-        ui.div(*columns, class_="columns"),
+        column_chart(p, tips, shown, q.truth),
         ui.p(f"Across all passages with these choices, it is right {100 * average[0]:.0f}% of the time after one verse, "
              f"{100 * average[4]:.0f}% after five and {100 * average[-1]:.0f}% after {PASSAGE}.", class_="note"),
         class_="vcard",
@@ -431,11 +451,397 @@ def game_over(rounds: Sequence[dict]) -> ui.Tag:
 
 
 # --------------------------------------------------------------------------- #
+# The guided tour (numbers from explore.py)
+# --------------------------------------------------------------------------- #
+LOOKUP_TAB, TOUR_TAB = "Look up a verse", "Explore"
+TOUR = explore.load(BUNDLE / "data", CODES)
+
+
+def find_row(verse_id: int, code: str) -> pd.Series | None:
+    rows = verses[(verses["id"] == verse_id) & (verses["version"] == code)]
+    return None if rows.empty else rows.iloc[0]
+
+
+OPENING = {c: find_row(explore.OPENING, c) for c in CODES}
+HAS_TOUR = TOUR is not None and HAS_GAME and all(r is not None and held_out(r) is not None for r in OPENING.values())
+TRY_TEXT = EXAMPLES[-1][-1]  # the everyday sentence
+
+
+def version_picker(id: str, label: str, codes: Sequence[str], selected: str) -> ui.Tag:
+    return ui.div(ui.input_radio_buttons(id, label, {c: ui.span(tag(c), ui.span(VERSIONS[c].name, class_="pick-name")) for c in codes},
+                                         selected=selected, inline=True, width="100%"), class_="picker")
+
+
+def step_reading() -> list:
+    return [
+        ui.p("The model never sees a page, a book name or a verse number. Punctuation and capitals go too, so that it "
+             "has to learn the wording rather than the typesetting. What's left is a string of lowercase words, and it "
+             f"answers with a probability for each of the {NUMBER_WORDS.get(len(CODES), len(CODES))} versions."),
+        version_picker("tour_read", f"{ref(OPENING[CODES[0]])} in", CODES, "YLT" if "YLT" in CODES else CODES[0]),
+        ui.output_ui("tour_reading"),
+    ]
+
+
+def reading_view(code: str) -> ui.Tag:
+    row, p = OPENING[code], held_out(OPENING[code])
+    same = row["same_as"].split()
+    note = (f"The {join_words([code, *same], 'and')} have exactly the same words here, so the model can only split its "
+            "guess between them." if same else "The model that gave this answer never saw this verse in training.")
+    return ui.div(
+        ui.div(ui.p("As printed", class_="eyebrow"), ui.p(row["display"], class_="scripture"),
+               ui.p("As the model reads it", class_="eyebrow"), ui.p(clean(row["display"]), class_="stripped"), class_="vcard"),
+        ui.div(ui.p("Its answer", class_="eyebrow"), verdict(p, code, same), prob_bar(p), ui.p(note, class_="note"), class_="vcard"),
+        class_="two-col",
+    )
+
+
+def step_words() -> list:
+    codes = [c for c in explore.EXAMPLES if c in CODES and find_row(explore.EXAMPLES[c], c) is not None]
+    return [
+        ui.p("To find out what a word is worth, delete it and ask again. If the model becomes much less sure, the word "
+             "mattered. The tint shows the result for each word on its own: the stronger it is, the more the "
+             "answer depends on that word, and its color is the version the word points to."),
+        ui.p(ui.tags.b("Click words to delete them"), " and try to change the model's mind."),
+        version_picker("tour_example", "A verse from", codes, codes[0]),
+        ui.div(
+            ui.div(ui.output_ui("tour_words"),
+                   ui.div(ui.input_action_button("tour_strongest", "Delete the strongest word", class_="btn-quiet"),
+                          ui.input_action_button("tour_restore", "Put them back", class_="btn-quiet"), class_="after"),
+                   class_="vcard"),
+            ui.div(ui.output_ui("tour_without"), class_="vcard"),
+            class_="two-col",
+        ),
+        ui.p("This is how word importance is measured throughout this site. It has a blind spot: when two words give "
+             "the same hint, deleting either one changes little, and both look unimportant.", class_="takeaway"),
+        ui.p(f"The {FULL_MODEL} answers here, and it trained on these verses. It is surer of them than of new text.", class_="note"),
+    ]
+
+
+def words_view(ex: Explanation, where: str) -> ui.Tag:
+    return ui.div(
+        ui.p(where, class_="eyebrow"),
+        ui.div(ui.input_checkbox_group("tour_drop", ui.span("Words to delete", class_="visually-hidden"),
+                                       {str(i): ui.HTML(chip) for i, chip in enumerate(word_chips(ex))}, inline=True, width="100%"),
+               class_="words droppable"),
+    )
+
+
+def without_view(ex: Explanation, dropped: Sequence[int], truth: str) -> ui.Tag:
+    if len(dropped) == len(ex.words):
+        return ui.p("Nothing left to read. Put some words back.", class_="note")
+    p = model.probs([explore.without(ex.words, dropped)])[0] if dropped else ex.p
+    label, gone = CODES[int(p.argmax())], join_words([f"“{ex.words[i]}”" for i in dropped], "and") if dropped else ""
+    if not dropped:
+        text = "All words in place. The ticks will mark these values once you delete something."
+    elif label != ex.label:
+        text = f"Without {gone}, the answer changes from {ex.label} to {label}."
+    else:
+        text = f"Without {gone}, it still says {label}. It was {pct(ex.confidence)} sure before."
+    return ui.div(ui.p("The model's answer", class_="eyebrow"), verdict(p, truth), prob_bar(p, before=ex.p),
+                  ui.p(text, class_="note", aria_live="polite"))
+
+
+def step_swap() -> list:
+    def choices(options: Sequence[str]) -> dict[str, str]:
+        return {str(i): o for i, o in enumerate(options)}
+
+    return [
+        ui.p("Translators faced the same line and chose different words. Swap them and watch the answer move. "
+             "Some combinations below are real, others were never printed."),
+        ui.div(
+            ui.div(ui.input_radio_buttons("tour_name", "Name for God", choices(explore.NAMES), selected="0", inline=True),
+                   ui.input_radio_buttons("tour_ending", "Ending", choices(explore.ENDINGS), selected="0", inline=True),
+                   ui.output_ui("tour_line"), class_="vcard picker"),
+            ui.div(ui.p("Every combination", class_="eyebrow"), ui.output_ui("tour_grid"), class_="vcard"),
+            class_="two-col",
+        ),
+        ui.p("A word has no fixed value. The model also looks at neighboring words and short phrases, so the same name "
+             "can settle the answer next to one ending and be outweighed next to another.", class_="takeaway"),
+    ]
+
+
+@functools.cache
+def swap_scores() -> np.ndarray:
+    """(names, endings, versions) probabilities of every combination."""
+    lines = [clean(explore.shepherd(n, e)) for n in explore.NAMES for e in explore.ENDINGS]
+    return model.probs(lines).reshape(len(explore.NAMES), len(explore.ENDINGS), -1)
+
+
+def printed_in(line: str) -> list[str]:
+    return [c for c, row in OPENING.items() if clean(row["display"]) == clean(line)]
+
+
+def line_view(name: int, ending: int) -> ui.Tag:
+    line = explore.shepherd(explore.NAMES[name], explore.ENDINGS[ending])
+    real, p = printed_in(line), swap_scores()[name, ending]
+    note = f"This is the real line in the {join_words(real, 'and')}." if real else "None of the versions reads exactly like this."
+    return ui.div(ui.p(line, class_="scripture swapped"), verdict(p), prob_bar(p), ui.p(note, class_="note"))
+
+
+def grid_view(name: int, ending: int) -> ui.Tag:
+    rows = []
+    for i, n in enumerate(explore.NAMES):
+        cells = []
+        for j, e in enumerate(explore.ENDINGS):
+            p, real = swap_scores()[i, j], printed_in(explore.shepherd(n, e))
+            code = CODES[int(p.argmax())]
+            cells.append(ui.tags.td(tag(code), ui.span(f"{100 * p.max():.0f}%", class_="value"),
+                                    ui.span(f"real: {', '.join(real)}" if real else "", class_="real"),
+                                    data_version=code, class_="swap" + (" now" if (i, j) == (name, ending) else ""),
+                                    style=f"--a: {0.35 * p.max():.3f}"))
+        rows.append(ui.tags.tr(ui.tags.th(n, scope="row"), *cells))
+    head = ui.tags.tr(ui.tags.th(), *[ui.tags.th(f"… {e}", scope="col") for e in explore.ENDINGS])
+    return ui.div(ui.div(ui.tags.table(ui.tags.thead(head), ui.tags.tbody(*rows), class_="swaps"), class_="scroll"),
+                  ui.p("The model's answer for each pair of choices. Yours is outlined.", class_="note"))
+
+
+SEARCHES = ("unto", "hath", "jehovah", "assembly", "behold", "dont")
+
+
+def step_giveaways() -> list:
+    searches = [w for w in SEARCHES if w in TOUR.usage]
+    return [
+        ui.p("Repeat the delete-a-word test on thousands of verses, and each version's habits show up. Some are "
+             "spellings, some are grammar, some are a translator's favorite word."),
+        version_picker("tour_version", "Giveaway words of", CODES, CODES[0]),
+        ui.div(
+            ui.div(ui.output_ui("tour_giveaways"), class_="vcard"),
+            ui.div(ui.p("Look up a word", class_="eyebrow"),
+                   ui.input_text("tour_word", ui.span("Word", class_="visually-hidden"), value=searches[0] if searches else "", width="100%"),
+                   ui.div(*[ui.input_action_button(f"tour_word_{w}", w, class_="btn-chip") for w in searches], class_="chips"),
+                   ui.output_ui("tour_usage"), class_="vcard"),
+            class_="two-col",
+        ),
+        ui.p("A common word isn't always a strong clue, and a strong clue isn't always common. The best giveaways are "
+             "words one version uses where the others would write something else. Even a word that all of them use can "
+             "be a clue, through the words around it.", class_="takeaway"),
+    ]
+
+
+def count_in(share: float) -> str:
+    """A share of verses as "12 in 1,000"."""
+    n = 1000 * share
+    return f"{n:.0f}" if n >= 9.95 else f"{n:.1f}" if n >= 0.05 else "0" if n == 0 else "<0.1"
+
+
+def giveaways_view(code: str) -> ui.Tag:
+    words = TOUR.giveaways[code]
+    most = max(g.pull for v in TOUR.giveaways.values() for g in v)
+    cells = [ui.span("Word", class_="col"), ui.span("Pull toward the version", class_="col"),
+             ui.span("Verses in 1,000", class_="col num")]
+    for g in words:
+        cells += [ui.span(g.word, class_="name word"),
+                  ui.div(ui.div(class_="fill", data_version=code, style=f"width: {100 * g.pull / most:.1f}%"), class_="track",
+                         title=f"Deleting it divides the odds of {code} by {np.exp(g.pull):.1f} on average"),
+                  ui.span(ui.tags.b(count_in(g.here)), f" vs {count_in(g.elsewhere)}", class_="value",
+                          title=f"{count_in(g.here)} in the {code}, {count_in(g.elsewhere)} in the others on average")]
+    return ui.div(
+        ui.p(f"What gives the {VERSIONS[code].name} away", class_="eyebrow"),
+        ui.div(*cells, class_="prob-rows giveaways"),
+        ui.p(f"The longest bar is the strongest: deleting “{words[0].word}” divides the odds of {code} by "
+             f"{np.exp(words[0].pull):.0f} on average. The numbers compare how often the {code} and the other versions use "
+             "the word. Apostrophes are gone, as in everything the model reads.", class_="note"),
+    )
+
+
+def usage_view(text: str) -> ui.Tag:
+    words = clean(text).split()
+    if not words:
+        return ui.p("Type a word to see which versions use it.", class_="note")
+    word = words[0]
+    if word not in TOUR.usage:
+        return ui.p(f"“{word}” is in fewer than five verses, or in none.", class_="note")
+    share = TOUR.usage[word]
+    cells = []
+    for i, code in enumerate(CODES):
+        cells += [ui.span(code, class_="name" + (" top" if i == share.argmax() else ""), title=VERSIONS[code].title),
+                  ui.div(ui.div(class_="fill", data_version=code, style=f"width: {100 * share[i] / share.max():.1f}%"), class_="track"),
+                  ui.span(count_in(share[i]), class_="value" + (" top" if i == share.argmax() else ""))]
+    return ui.div(ui.p(f"Verses in 1,000 that contain “{word}”", class_="chart-title"), ui.div(*cells, class_="prob-rows"))
+
+
+def step_family() -> list:
+    takeaway = ("The model's mistakes follow the family. It rarely mixes up versions that sound different, and most of its "
+                "errors are between close relatives.")
+    if {"KJV", "WBT"} <= set(CODES):
+        takeaway += (" But closeness isn't everything. Webster's keeps nearly all of the King James wording, yet it makes the same "
+                     "few changes everywhere, such as dropping “unto”, and those are easy to spot.")
+    return [
+        ui.p("Several of these versions are revisions of one another, and keep most of the wording. The more words two "
+             "versions share, the fewer clues are left to tell them apart."),
+        version_picker("tour_relative", "Compare the others with", CODES, CODES[0]),
+        ui.div(
+            ui.div(ui.p("Who sounds like whom", class_="eyebrow"), ui.output_ui("tour_tree"), class_="vcard"),
+            ui.div(ui.output_ui("tour_relatives"), class_="vcard"),
+            class_="two-col",
+        ),
+        ui.p(takeaway, class_="takeaway"),
+    ]
+
+
+def tree_view(selected: str) -> ui.Tag:
+    """The similarity tree as SVG: versions that join further right share more words."""
+    root, row_h, left, right = explore.tree(TOUR.shared), 34, 12, 250
+    scale = (right - left) / (np.ceil(root.height * 10) / 10)
+    x = lambda h: right - h * scale  # noqa: E731
+    order, lines = root.members, []
+
+    def draw(node: explore.Node) -> float:
+        """Draws the branch and returns its vertical position."""
+        if not node.children:
+            return order.index(node.members[0]) * row_h + row_h / 2
+        ys = [draw(child) for child in node.children]
+        lines.append(f"M{x(node.height):.1f} {ys[0]:.1f}V{ys[1]:.1f}")
+        lines.extend(f"M{x(node.height):.1f} {y:.1f}H{x(child.height):.1f}" for y, child in zip(ys, node.children))
+        return sum(ys) / 2
+
+    draw(root)
+    bottom = len(order) * row_h
+    labels = []
+    for i, k in enumerate(order):
+        v, y = VERSIONS[CODES[k]], i * row_h + row_h / 2
+        cls = "leaf now" if v.code == selected else "leaf"
+        labels.append(f'<g class="{cls}" data-version="{v.code}"><circle cx="{right + 8}" cy="{y}" r="5"/>'
+                      f'<text x="{right + 20}" y="{y + 4.5}">{html.escape(v.name)}</text></g>')
+    ticks = np.arange(0, root.height + 0.1, 0.1)
+    axis = "".join(f'<text class="tick" x="{x(t):.1f}" y="{bottom + 20}" text-anchor="middle">{100 - 100 * t:.0f}%</text>'
+                   f'<path class="grid" d="M{x(t):.1f} 0V{bottom + 4}"/>' for t in ticks if x(t) >= left - 1)
+    alt = "Similarity tree. " + " ".join(
+        f"{VERSIONS[a].name} shares most words with {VERSIONS[b].name}." for a, b in
+        ((c, CODES[int(np.argmax(np.where(np.arange(len(CODES)) == i, 0, TOUR.shared[i])))]) for i, c in enumerate(CODES)))
+    svg = (f'<svg class="tree" viewBox="-6 0 484 {bottom + 28}" role="img" aria-label="{html.escape(alt)}">{axis}'
+           f'<path class="branch" d="{"".join(lines)}"/>{"".join(labels)}</svg>')
+    return ui.div(ui.HTML(svg), ui.p("The axis shows the share of words in common where two branches meet. The tree groups versions by "
+                                     "wording. It isn't a history of who revised whom.", class_="note"))
+
+
+def relatives_view(code: str) -> ui.Tag:
+    k, counts = CODES.index(code), CONFUSION[True]
+    taken = counts[k] / max(counts[k].sum(), 1)
+    cells = [ui.span("Version", class_="col"), ui.span("Words in common", class_="col"), ui.span("Taken for it", class_="col")]
+    for i in np.argsort(-TOUR.shared[k]):
+        if i == k:
+            continue
+        c = CODES[i]
+        cells.append(ui.span(c, class_="name", title=VERSIONS[c].title))
+        for share in (TOUR.shared[k][i], taken[i]):
+            label = f"{100 * share:.0f}%" if share >= 0.005 else "<1%" if share else "0%"
+            cells.append(ui.div(ui.div(ui.div(class_="fill", data_version=c, style=f"width: {100 * share:.1f}%"), class_="track"),
+                                ui.span(label, class_="value"), class_="measure"))
+    return ui.div(
+        ui.p(f"{VERSIONS[code].name} and the others", class_="eyebrow"),
+        ui.div(*cells, class_="prob-rows relatives"),
+        ui.p(f"The model recognizes {100 * taken[k]:.0f}% of {code} verses. “Taken for it” is the share it mistook for each "
+             "other version. Verses that read the same in two versions are left out.", class_="note"),
+    )
+
+
+def step_more_text() -> list:
+    return [
+        ui.p("One verse can be ambiguous even for an expert. The same small hints add up over a longer passage, because "
+             "the model can combine its verdict on each verse. Move the slider to let it read on."),
+        ui.div(
+            ui.div(ui.input_slider("tour_length", "Verses read", 1, PASSAGE, 1, step=1, ticks=False, width="100%"),
+                   ui.output_ui("tour_passage"),
+                   ui.input_action_button("tour_another", "Another passage", class_="btn-quiet"), class_="vcard"),
+            ui.div(ui.output_ui("tour_sum"), class_="vcard"),
+            class_="two-col",
+        ),
+    ]
+
+
+def sum_view(q: Question, shown: int) -> ui.Tag:
+    average, p = pool("all").accuracy, q.p[shown - 1]
+    tips = [f"{n} verse{'s' if n > 1 else ''}: right {100 * a:.0f}% of the time" for n, a in enumerate(average, start=1)]
+    return ui.div(
+        ui.p(f"Its answer after {shown} verse{'s' if shown > 1 else ''}", class_="eyebrow"),
+        verdict(p, q.truth), prob_bar(p, q.choices, before=q.p[0]),
+        ui.p("The ticks mark the answer after the first verse.", class_="note"),
+        ui.p("How often it is right, over all passages", class_="eyebrow"),
+        column_chart(average, tips, shown),
+        ui.p("Number of verses read. Passages start with a verse whose wording is unique, and the model never trained on them.",
+             class_="note"),
+    )
+
+
+@functools.cache
+def slow_start() -> Question:
+    """The first passage: one the model gets wrong from one verse, and right for good from the third."""
+    p = pool("all")
+    rng = random.Random(23)
+    for _ in range(2000):
+        q = p.draw(rng)
+        picks = [q.model_pick(n) for n in range(1, PASSAGE + 1)]
+        if picks[0] != q.truth and set(picks[2:]) == {q.truth} and q.p[-1].max() > .95:
+            return q
+    return p.draw(rng)
+
+
+def step_trust() -> list:
+    bands = explore.reliability(_p[_cv & ~_shared], _truth[_cv & ~_shared])
+    everyday = model.explain(TRY_TEXT)
+    rows = [ui.span("Model says", class_="col"), ui.span("How often it is right", class_="col"), ui.span("Verses", class_="col num")]
+    for b in bands:
+        tip = f"Average confidence {100 * b.claimed:.0f}%, right {100 * b.right:.0f}% of the time"
+        rows += [ui.span(f"{100 * b.low:.0f}–{100 * b.high:.0f}%", class_="name"),
+                 ui.div(ui.div(ui.div(class_="fill", style=f"width: {100 * b.right:.1f}%"),
+                               ui.div(class_="was", style=f"left: {100 * b.claimed:.1f}%"), class_="track"),
+                        ui.span(f"{100 * b.right:.0f}%", class_="value"), class_="measure", title=tip),
+                 ui.span(f"{b.count:,}", class_="value")]
+    shared = float(_shared[_cv].mean())
+    limits = [ui.div(ui.h3("It only knows its own versions"),
+                     ui.p(f"“{TRY_TEXT}”", class_="scripture"), verdict(everyday.p),
+                     ui.p("That isn't a Bible verse, but the model has no way to say so. It has to pick a version, and its "
+                          "confidence means nothing here.", class_="note"), class_="vcard")]
+    if shared:
+        limits.insert(0, ui.div(ui.h3("Some verses can't be told apart"),
+                                ui.p(f"{100 * shared:.0f}% of verses read word for word the same in at least one other version. "
+                                     f"Even a perfect model would get no more than {100 * CEILING:.0f}% of all verses right."), class_="vcard"))
+    return [
+        ui.p("A useful model also knows when it might be wrong. Here are its held-out predictions grouped by how sure it "
+             "was. If its confidence is honest, each bar ends at the tick."),
+        ui.div(
+            ui.div(ui.div(*rows, class_="prob-rows trust"),
+                   ui.p("The tick is the average confidence of the group. Verses that read the same in two versions are left out.",
+                        class_="note"), class_="vcard"),
+            ui.div(*limits, class_="stack"),
+            class_="two-col",
+        ),
+        ui.div(ui.input_action_button("tour_game", "Now try to beat it", class_="btn-main"),
+               ui.input_action_button("tour_lookup", "Look up a verse", class_="btn-quiet"), class_="after finish"),
+    ]
+
+
+STEPS = [
+    ("Reading", "What the model reads", step_reading),
+    ("Words", "Take a word away", step_words),
+    ("Context", "Change the words", step_swap),
+    ("Habits", "Every version has giveaway words", step_giveaways),
+    ("Family", "Close relatives are hard to tell apart", step_family),
+    ("More text", "Let it read on", step_more_text),
+    ("Trust", "When to believe it", step_trust),
+]
+
+
+def tour_panel() -> ui.Tag:
+    def step(i: int, title: str, body: list) -> ui.Tag:
+        back = ui.input_action_button(f"tour_back_{i}", "Back", class_="btn-quiet tour-nav") if i else None
+        ahead = (ui.input_action_button(f"tour_next_{i}", f"Next: {STEPS[i + 1][1][0].lower()}{STEPS[i + 1][1][1:]}",
+                                        class_="btn-main tour-nav") if i + 1 < len(STEPS) else None)
+        return ui.nav_panel(None, ui.h2(title, class_="ref"), *body, ui.div(back, ahead, class_="step-buttons"), value=str(i))
+
+    return ui.nav_panel(TOUR_TAB, ui.div(
+        ui.div(ui.input_radio_buttons("tour_step", ui.span("Step", class_="visually-hidden"),
+                                      {str(i): ui.TagList(ui.span(str(i + 1), class_="number"), short)
+                                       for i, (short, _, _) in enumerate(STEPS)}, inline=True, width="100%"), class_="stepper"),
+        ui.navset_hidden(*[step(i, title, body()) for i, (_, title, body) in enumerate(STEPS)], id="tour_panels"),
+        id="tour",
+    ))
+
+
+# --------------------------------------------------------------------------- #
 # Layout
 # --------------------------------------------------------------------------- #
-# Some held-out predictions are enough to offer the tab; the levels are worked out when it is opened.
-HAS_GAME = bool((_scored & ~_shared & (verses["split"] != "test").to_numpy()).sum() >= 1000)
-
 metrics = model.spec.get("metrics") or []
 model_line = [ui.span("Model", class_="eyebrow inline"), ui.span(model.name, class_="model-name")]
 model_line += [ui.span(f"{100 * m['value']:.1f}% {m['label']}") for m in metrics]
@@ -446,7 +852,6 @@ NOTICES = {
 if STATUS != "final":
     model_line.append(ui.span("preview" if STATUS == "preview" else "in progress", class_="pill"))
 banner = [ui.div(NOTICES[STATUS], class_="banner")] if STATUS in NOTICES else []
-NUMBER_WORDS = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine"}
 version_list = join_words(
     [f"{'' if chr(39) + 's ' in v.name else 'the '}{v.name} ({v.code}, {v.year})" for v in VERSIONS.values()], "or"
 )
@@ -461,14 +866,17 @@ masthead = ui.div(
         class_="lede",
     ),
     ui.div(*model_line, class_="model-line"),
-    *([ui.div(ui.input_action_link("open_game", "Can you beat the model? Play a quick guessing game"), class_="play-link")]
-      if HAS_GAME else []),
+    ui.div(
+        *([ui.input_action_link("open_tour", "See how it decides, step by step")] if HAS_TOUR else []),
+        *([ui.input_action_link("open_game", "Can you beat the model? Play a quick guessing game")] if HAS_GAME else []),
+        class_="play-link",
+    ) if HAS_TOUR or HAS_GAME else None,
     *banner,
     class_="masthead",
 )
 
-explore = ui.nav_panel(
-    "Look up a verse",
+lookup = ui.nav_panel(
+    LOOKUP_TAB,
     ui.div(
         ui.input_select("book", "Book", BOOK_CHOICES, selected="19"),
         ui.input_select("chapter", "Chapter", []),
@@ -536,6 +944,12 @@ def about_panel() -> ui.Tag:
         if HAS_GAME
         else ""
     )
+    tour_note = (
+        f"- In *{TOUR_TAB}*, the giveaway words come from deleting every word of up to 2,000 verses per version, one at a time.\n"
+        "  Shared wording and word counts cover every verse outside the test set.\n"
+        if HAS_TOUR
+        else ""
+    )
     left_out = (
         "Verses that read the same in both translations are left out, since nothing could tell them apart."
         if TWO
@@ -554,7 +968,7 @@ def about_panel() -> ui.Tag:
 - Under *Look up a verse*, every headline prediction is for a verse the model never trained on.{test_note}
   Training verses are scored by cross-validation: the model that made the prediction was trained on the
   other four-fifths of the data. The {FULL_MODEL} has seen those verses, so its own figure is shown underneath for comparison.
-{game_note}- Word shading deletes each word in turn and measures the change in the model's log-odds.
+{game_note}{tour_note}- Word shading deletes each word in turn and measures the change in the model's log-odds.
 
 ### Data and cleaning
 
@@ -583,13 +997,14 @@ def version_colors() -> str:
 footer_note = f"The {join_words(CODES, 'and')} texts are in the public domain"
 footer_note += " (the KJV is under Crown copyright in the UK)." if "KJV" in CODES else "."
 
-# A new round starts at the top of the game, wherever the button was.
-SCROLL_TO_GAME = """
+# A new round or step starts at the top of the game or the tour, wherever the button was.
+SCROLL_TO_TOP = """
 document.addEventListener("click", e => {
-  if (e.target.closest(".game-nav"))
+  const button = e.target.closest(".game-nav, .tour-nav");
+  if (button)
     setTimeout(() => {
-      const game = document.getElementById("game");
-      if (game.getBoundingClientRect().top < 0) game.scrollIntoView({behavior: "smooth", block: "start"});
+      const top = document.getElementById(button.matches(".game-nav") ? "game" : "tour");
+      if (top.getBoundingClientRect().top < 0) top.scrollIntoView({behavior: "smooth", block: "start"});
     }, 300);
 });
 """
@@ -612,11 +1027,12 @@ app_ui = ui.page_fixed(
         ),
         ui.tags.style((HERE / "style.css").read_text(encoding="utf-8") + version_colors()),
         ui.tags.script(SCROLL_TO_DETAIL),
-        ui.tags.script(SCROLL_TO_GAME),
+        ui.tags.script(SCROLL_TO_TOP),
         ui.tags.meta(name="description", content=f"An interactive Bible version classifier: {join_words(CODES, 'or')}?"),
     ),
     masthead,
-    ui.navset_underline(explore, own_text, *([game_panel] if HAS_GAME else []), *([results] if CONFUSION[False].any() else []),
+    ui.navset_underline(lookup, *([tour_panel()] if HAS_TOUR else []), own_text,
+                        *([game_panel] if HAS_GAME else []), *([results] if CONFUSION[False].any() else []),
                         ui.nav_panel("About", about_panel()), id="tabs"),
     ui.div(
         ui.a("Source on GitHub", href=REPO_URL, target="_blank"),
@@ -765,6 +1181,114 @@ def server(input, output, session):
             ui.p("Word influence", class_="eyebrow"),
             word_view(ex),
         )
+
+    # The tour. Each step is a hidden panel, so its outputs wait until the step is opened.
+    if HAS_TOUR:
+        tour_question = reactive.value(None)  # None: the default passage
+
+        def on_click(button: str, action) -> None:
+            @reactive.effect
+            @reactive.event(input[button])
+            def _():
+                action()
+
+        def go_to_step(i: int):
+            return lambda: ui.update_radio_buttons("tour_step", selected=str(i))
+
+        def open_tab(name: str):
+            return lambda: ui.update_navset("tabs", selected=name)
+
+        on_click("open_tour", open_tab(TOUR_TAB))
+        on_click("tour_game", open_tab(GAME_TAB))
+        on_click("tour_lookup", open_tab(LOOKUP_TAB))
+        for i in range(len(STEPS)):
+            if i:
+                on_click(f"tour_back_{i}", go_to_step(i - 1))
+            if i + 1 < len(STEPS):
+                on_click(f"tour_next_{i}", go_to_step(i + 1))
+        for w in SEARCHES:
+            if w in TOUR.usage:
+                on_click(f"tour_word_{w}", lambda w=w: ui.update_text("tour_word", value=w))
+
+        @reactive.effect
+        @reactive.event(input.tour_step)
+        def _():
+            ui.update_navset("tour_panels", selected=input.tour_step())
+
+        @render.ui
+        def tour_reading():
+            return reading_view(input.tour_read())
+
+        @reactive.calc
+        def tour_verse() -> pd.Series:
+            return find_row(explore.EXAMPLES[input.tour_example()], input.tour_example())
+
+        @reactive.calc
+        def tour_explained() -> Explanation:
+            return model.explain(tour_verse()["display"])
+
+        @reactive.calc
+        def dropped() -> list[int]:
+            return sorted(i for i in map(int, input.tour_drop() or ()) if i < len(tour_explained().words))
+
+        @render.ui
+        def tour_words():
+            return words_view(tour_explained(), ref(tour_verse()))
+
+        @render.ui
+        def tour_without():
+            return without_view(tour_explained(), dropped(), tour_verse()["version"])
+
+        def drop_strongest() -> None:
+            ex, gone = tour_explained(), dropped()
+            kept = [i for i in range(len(ex.words)) if i not in gone]
+            if len(kept) > 1:
+                now = model.explain(explore.without(ex.words, gone))
+                ui.update_checkbox_group("tour_drop", selected=[str(i) for i in gone + [kept[int(now.influence.argmax())]]])
+
+        on_click("tour_strongest", drop_strongest)
+        on_click("tour_restore", lambda: ui.update_checkbox_group("tour_drop", selected=[]))
+
+        @render.ui
+        def tour_line():
+            return line_view(int(input.tour_name()), int(input.tour_ending()))
+
+        @render.ui
+        def tour_grid():
+            return grid_view(int(input.tour_name()), int(input.tour_ending()))
+
+        @render.ui
+        def tour_giveaways():
+            return giveaways_view(input.tour_version())
+
+        @render.ui
+        def tour_usage():
+            return usage_view(input.tour_word())
+
+        @render.ui
+        def tour_tree():
+            return tree_view(input.tour_relative())
+
+        @render.ui
+        def tour_relatives():
+            return relatives_view(input.tour_relative())
+
+        def another_passage() -> None:
+            tour_question.set(pool("all").draw(random.Random()))
+            ui.update_slider("tour_length", value=1)
+
+        on_click("tour_another", another_passage)
+
+        @render.ui
+        def tour_passage():
+            q = tour_question() or slow_start()
+            row = verses.iloc[q.rows[0]]
+            return ui.div(ui.div(tag(q.truth), ui.span(f"{VERSIONS[q.truth].name}, from {ref(row)}", class_="edition"), class_="card-head"),
+                          passage(q, input.tour_length()))
+
+        @render.ui
+        def tour_sum():
+            return sum_view(tour_question() or slow_start(), input.tour_length())
 
     # The game. `question` is None on the start screen; a round is over once its answer is in `rounds`.
     level = reactive.value(None)

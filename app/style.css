@@ -127,7 +127,7 @@ textarea.form-control { font-family: var(--serif); font-size: 1.08rem; line-heig
 .prose li { margin-bottom: .35rem; }
 
 /* The game */
-.play-link { margin-top: .8rem; font-weight: 500; }
+.play-link { display: flex; flex-wrap: wrap; gap: .3rem 1.75rem; margin-top: .8rem; font-weight: 500; }
 .btn-main { background: var(--ink); border: 1px solid var(--ink); color: var(--paper); border-radius: 6px; font-weight: 500; padding: .45rem 1.1rem; }
 .btn-main:hover, .btn-main:focus-visible { background: #3f3b34; border-color: #3f3b34; color: var(--paper); }
 .game-intro { font-family: var(--serif); font-size: 1.12rem; max-width: 46rem; margin-bottom: 1.5rem; }
@@ -175,7 +175,7 @@ textarea.form-control { font-family: var(--serif); font-size: 1.08rem; line-heig
 .columns .step { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 132px; border-radius: 4px; }
 .columns .step:hover, .columns .step:focus-visible { background: #f6f3ec; outline: none; }
 .columns .step:focus-visible { box-shadow: 0 0 0 2px var(--link); }
-.columns .column { width: min(20px, 70%); background: var(--c); border-radius: 4px 4px 0 0; }
+.columns .column { width: min(20px, 70%); background: var(--c, #a9a294); border-radius: 4px 4px 0 0; }
 .columns .n { width: 100%; text-align: center; border-top: 1px solid #cfc8b9; color: var(--muted); padding-top: .15rem; }
 .columns .now .n { color: var(--ink); font-weight: 600; }
 .final { grid-template-columns: repeat(2, max-content); gap: 3rem; }
@@ -184,6 +184,66 @@ textarea.form-control { font-family: var(--serif); font-size: 1.08rem; line-heig
 .recap th, .recap td { padding: .4rem 1.4rem .4rem 0; border-bottom: 1px solid var(--rule); }
 .recap .outcome { margin: 0; }
 .after { display: flex; flex-wrap: wrap; gap: .6rem; margin-bottom: .8rem; }
+
+/* The guided tour */
+#tour { scroll-margin-top: 1rem; }
+#tour .tab-pane > p:not(.note) { font-family: var(--serif); font-size: 1.12rem; max-width: 46rem; margin-bottom: 1rem; }
+#tour .tab-pane > .takeaway { border-left: 3px solid var(--rule); padding-left: 1rem; margin: 1.5rem 0 0; }
+.stepper .shiny-input-container, .picker .shiny-input-container { margin-bottom: 0; }
+.stepper { margin-bottom: 1.75rem; }
+.stepper .shiny-options-group, .picker .shiny-options-group { display: flex; flex-wrap: wrap; gap: .45rem; }
+#tour .stepper label.radio-inline, #tour .picker label.radio-inline { position: relative; margin: 0; padding: .3rem .75rem; cursor: pointer; font-size: .88rem; background: var(--card); border: 1px solid var(--rule); border-radius: 999px; }
+#tour .stepper label.radio-inline { padding: .3rem .85rem .3rem .35rem; }
+.stepper input, .picker input[type="radio"], .droppable input { position: absolute; opacity: 0; }
+#tour .stepper label.radio-inline:hover, #tour .picker label.radio-inline:hover { border-color: #b9b2a3; background: #faf8f3; }
+#tour .stepper label.radio-inline:has(input:checked), #tour .picker label.radio-inline:has(input:checked) { border-color: var(--ink); background: #f6f3ec; box-shadow: inset 0 0 0 1px var(--ink); }
+.stepper label:has(input:focus-visible), .picker label:has(input:focus-visible), .droppable label:has(input:focus-visible) { outline: 2px solid var(--link); outline-offset: 2px; }
+.number { display: inline-block; width: 1.5rem; height: 1.5rem; line-height: 1.5rem; margin-right: .45rem; text-align: center; border-radius: 50%; background: #f2efe8; font-size: .8rem; font-variant-numeric: tabular-nums; }
+.stepper label:has(input:checked) .number { background: var(--ink); color: var(--paper); }
+.picker { margin-bottom: 1.25rem; }
+.picker .control-label { margin-bottom: .45rem; }
+/* These labels are for screen readers only */
+.stepper .control-label, .droppable .control-label, #tour_word-label { display: none; }
+.picker.vcard { margin-bottom: 0; }
+.picker.vcard .shiny-input-container { margin-bottom: 1rem; }
+.pick-name { margin-left: .5rem; }
+.stripped { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: .95rem; margin: 0; }
+.droppable .shiny-options-group { display: flex; flex-wrap: wrap; gap: .1rem .15rem; }
+#tour .droppable label.checkbox-inline { position: relative; margin: 0; padding: 0; cursor: pointer; border-radius: 4px; }
+.droppable .w { cursor: pointer; font-size: 1.2rem; }
+.droppable label:hover .w { box-shadow: inset 0 0 0 1px #b9b2a3; }
+.droppable label:has(input:checked) .w { background: none; color: #a39d90; text-decoration: line-through; }
+.prob-rows .track { position: relative; }
+.prob-rows .was { position: absolute; top: 0; bottom: 0; width: 4px; margin-left: -2px; background: var(--ink); border: solid var(--card); border-width: 0 1px; }
+.prob-rows .col { color: var(--muted); font-size: .78rem; }
+.prob-rows .num { text-align: right; }
+.prob-rows .word { font-family: var(--serif); font-size: 1.05rem; }
+.giveaways .value b { color: var(--ink); font-weight: 600; }
+.relatives { grid-template-columns: max-content 1fr 1fr; gap: .5rem 1rem; }
+.measure { display: grid; grid-template-columns: 1fr 2.4rem; gap: .5rem; align-items: center; }
+.trust { gap: .55rem 1rem; }
+.trust .fill { background: #a9a294; }
+.trust .track { height: 12px; }
+.swapped { font-size: 1.35rem; }
+.swaps { border-collapse: separate; border-spacing: 3px; width: 100%; font-size: .85rem; }
+.swaps th { font-weight: 500; color: var(--muted); padding: .3rem .4rem .3rem 0; vertical-align: bottom; }
+.swaps tbody th { vertical-align: middle; white-space: nowrap; }
+.swaps td { padding: .5rem .6rem; border-radius: 4px; background: color-mix(in srgb, var(--c) calc(var(--a) * 100%), transparent); }
+.swaps td.now { outline: 2px solid var(--ink); }
+.swaps .value { margin-left: .45rem; font-variant-numeric: tabular-nums; }
+.swaps .real { display: block; min-height: 1.3em; margin-top: .15rem; font-size: .75rem; }
+.tree { width: 100%; max-width: 520px; font-family: var(--sans); }
+.tree .branch { fill: none; stroke: #8d8678; stroke-width: 1.75; stroke-linecap: square; }
+.tree .grid { stroke: var(--rule); stroke-width: 1; }
+.tree .tick { font-size: 11px; fill: var(--muted); }
+.tree .leaf circle { fill: var(--c); }
+.tree .leaf text { font-size: 14px; fill: var(--ink); }
+.tree .leaf.now text { font-weight: 600; }
+.vcard h3 { font-family: var(--serif); font-weight: 600; font-size: 1.15rem; margin: 0 0 .5rem; }
+#tour .takeaway + .note { margin-top: 1rem; }
+.finish { margin: 1.5rem 0 0; }
+.step-buttons { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1.75rem; padding-top: 1.25rem; border-top: 1px solid var(--rule); }
+.irs--shiny .irs-handle, .irs--shiny .irs-bar, .irs--shiny .irs-single { background: var(--ink); border-color: var(--ink); }
 
 .footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--rule); display: flex; flex-wrap: wrap; gap: .4rem 1.25rem; color: var(--muted); font-size: .8rem; }
 
@@ -202,4 +262,12 @@ textarea.form-control { font-family: var(--serif); font-size: 1.08rem; line-heig
   .passage { font-size: 1.2rem; }
   .reveal-head .btn-main { margin-left: 0; width: 100%; }
   .recap th, .recap td { padding-right: .8rem; }
+  .pick-name { display: none; }
+  .swaps { font-size: .78rem; border-spacing: 2px; }
+  .swaps tbody th { white-space: normal; }
+  .swaps td { padding: .4rem .3rem; vertical-align: top; }
+  .swaps .value { display: block; margin: .15rem 0 0; }
+  .relatives { gap: .5rem .7rem; }
+  .tree .leaf text { font-size: 16px; }
+  .tree .tick { font-size: 13px; }
 }

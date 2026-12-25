@@ -126,15 +126,17 @@ Not reliably. Keeping capitals gained 0.45 points with the original cleaning, mo
 │   ├── tune_nbsvm.py, tune_cnn.py  # phase 5 tuning
 │   ├── ensemble_cv.py     # phase 5: combine models from their out-of-fold predictions
 │   ├── train_final_cnn.py  # final model: tuned CNN on all non-test data, one test look
-│   └── export_app_model.py # export a model + verse table for the app
+│   ├── export_app_model.py # export a model + verse table for the app
+│   └── build_explore_data.py # giveaway words and shared wording for the Explore tab (run by the export)
 ├── app/               # Shiny app (Shinylive: runs in the browser, deployed to GitHub Pages)
 │   ├── app.py, style.css
+│   ├── explore.py     # numbers behind the guided tour ("Explore" tab)
 │   ├── game.py        # rules of the guessing game ("Beat the model" tab)
 │   ├── versions.json, versions.py  # name, year, color and style clue of each version the app can show
 │   ├── models.py      # NumPy runtime for linear n-gram models and Keras CNN/pooling networks
 │   ├── textclean.py   # the R cleaning rules, for text typed into the app
 │   ├── model/         # the exported model (model.json, weights, vocabulary)
-│   └── data/          # verse text with held-out and final-model predictions
+│   └── data/          # verse text with held-out and final-model predictions, numbers for the Explore tab
 ├── notebooks/
 │   ├── 01_train_and_tune.ipynb      # tuning, seed/split stability, validation results, CV baselines
 │   ├── 02_model_diagnostics.ipynb   # what the model learned, calibration, unseen versions
@@ -186,7 +188,7 @@ pip install -e ".[analysis,dev]"
 
 ### Using the app with more versions
 
-The app is a general Bible version classifier. It takes its versions from the exported model, so a model of three or more versions needs no change to the app code: the title text, verse pages, probability bars, word shading, examples, Results page (confusion matrix from the held-out predictions) and About page all follow the model's `classes`. The app bundled here runs a seven-version candidate: a tuned CNN with a phrase table, cross-validated but not yet scored on the test set.
+The app is a general Bible version classifier. It takes its versions from the exported model, so a model of three or more versions needs no change to the app code: the title text, verse pages, probability bars, word shading, examples, Results page (confusion matrix from the held-out predictions), guided Explore tab and About page all follow the model's `classes`. The app bundled here runs a seven-version candidate: a tuned CNN with a phrase table, cross-validated but not yet scored on the test set.
 
 1. **Check the version list.** `app/versions.json` already has all seven versions from the dataset. Any other version needs an entry there (name, year, color, style clue, sample verse), a raw file in `data/raw/`, and rows in `all_versions.csv`.
 2. **Train.** `load_version_splits(["KJV", "WEB", "ASV"])` in `data.py` returns the same train/val/test verses for any set of versions, leaving out the `repeats_test` verses. Save an end-to-end Keras model as `train_final_cnn.py` does (string input, softmax output), with a `metrics.json` next to it that lists the versions in output order: `{"classes": ["KJV", "WEB", "ASV"]}`. For held-out predictions, give `--oof` files with `id`, `version`, `fold` and one `p_<version>` column per version (`cv.oof_frame` writes only `p_KJV` so far). The network can use Embedding, Conv1D, pooling, Concatenate, Dense and Dropout layers. It can also come with a phrase table (`phrases.txt` and `phrase_weights.npz`), whose weights are added to its logits.

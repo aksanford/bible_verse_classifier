@@ -177,6 +177,7 @@ def test_app_loads_with_the_bundled_model(monkeypatch):
     assert all(module.VERSIONS[c].name in page for c in module.CODES)
     assert all(module.VERSIONS[c].clue for c in module.CODES)
     assert 'id="open_game"' in page and 'id="game_view"' in page
+    assert 'id="open_tour"' in page and page.count('tour-nav') == 2 * (len(module.STEPS) - 1)
     assert "Look up a verse" in page.split('class="nav-link active"')[1][:200]  # the game is not the landing tab
 
 
@@ -203,6 +204,7 @@ def test_app_adapts_to_three_versions(monkeypatch, tmp_path):
     assert "which of three" in page and "stand-in" in page
     assert module.MISSES == [(19023002, "BBE")]
     assert not module.HAS_GAME and module.GAME_TAB not in page  # too few verses to play with
+    assert not module.HAS_TOUR and 'id="tour"' not in page  # no Explore data
     assert module.CONFUSION[False].tolist() == [[1, 0, 0], [1, 0, 0], [0, 1, 0]]
     assert module.CONFUSION[True].sum() == 2
     assert "BBE" not in [code for code, *_ in module.EXAMPLES]  # a known version is no "never seen" example
