@@ -4,6 +4,8 @@ The final KJV/WEB network extended to all seven versions in `all_versions.csv`: 
 
 **Status: not final.** Every number here is from cross-validation. The test set has not been scored for these models.
 
+**Data note.** These models were trained and scored before footnotes were removed from the ASV text (16 whole verses, of which 11 are in the training and validation data, and parts of three others). The current `all_versions.csv` therefore has slightly fewer ASV verses than they used.
+
 ## Result
 
 Mean over the five folds.

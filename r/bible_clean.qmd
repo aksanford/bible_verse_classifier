@@ -523,12 +523,30 @@ stopifnot(
 **Version-specific markup.**
 
 -   **ASV** has each Psalm's title appended to the last verse of the Psalm before it ("... Psalm 4 For the Chief Musician ...").
+-   **ASV** also has footnotes in its New Testament. The 1901 edition leaves out some passages that are only in the later Greek manuscripts and gives them in the margin. This file puts them back into the text: 16 whole verses, and parts of John 5:3, Acts 24:6 and Acts 24:8. They are removed, so the verses are empty in ASV, as they are in other versions that leave them out. The list comes from comparing the file with the [scrollmapper copy](https://github.com/scrollmapper/bible_databases) of the ASV, which leaves out exactly these. Most stand in `` `...' `` here, but so do the words the translators supplied ("`` `he made' `` the stars also"), which belong to the text, so the marks alone cannot be used.
 -   **DBY** has Psalm titles in `{...}`, and a mis-encoded `ù` in front of some occurrences of *God*. Its other marks (`*ye*`, `+God`, `[words]` supplied by the translator) are plain punctuation, which the shared cleaning removes. **All of Judges in this file is not Darby.** It is a modern translation with quotation marks and *LORD* where Darby always has *Jehovah* (the wording is that of the Revised Standard Version). Those verses are dropped, so DBY has no Judges.
 -   **YLT** writes a few numbers in Revelation as digits.
 
 ```{r}
+# Footnotes in the ASV file: whole verses, and verses that contain one
+asv_footnote_verses <- c(
+  40017021, 40018011, 40023014,                               # Matthew
+  41007016, 41009044, 41009046, 41011026, 41015028,           # Mark
+  42017036, 42023017, 43005004,                               # Luke, John
+  44008037, 44015034, 44024007, 44028029, 45016024            # Acts, Romans
+)
+asv_footnote_parts <- c(43005003, 44024006, 44024008)
+stopifnot(
+  all(asv_footnote_verses %in% asv_raw$id),
+  all(str_count(asv_raw$t[asv_raw$id %in% asv_footnote_parts], "`[^']*'") == 1)
+)
+
 asv_punct <- asv_raw |>
-  mutate(t = str_remove(t, "\\s*\\bPsalm \\d+\\b.*$"))
+  filter(!id %in% asv_footnote_verses) |>
+  mutate(
+    t = if_else(id %in% asv_footnote_parts, str_squish(str_remove(t, "`[^']*'")), t),
+    t = str_remove(t, "\\s*\\bPsalm \\d+\\b.*$")
+  )
 
 dby_punct <- dby_raw |>
   filter(b != 7) |>
