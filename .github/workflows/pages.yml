@@ -37,6 +37,7 @@ jobs:
 
   deploy:
     needs: build
+    if: github.ref == 'refs/heads/main'  # a manual run on another branch only builds
     runs-on: ubuntu-latest
     environment:
       name: github-pages

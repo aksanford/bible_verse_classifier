@@ -1,6 +1,7 @@
 import pandas as pd
+import pytest
 
-from bible_verse_classifier.data import load_external, load_splits, make_splits, parallel_view
+from bible_verse_classifier.data import load_external, load_splits, load_version_splits, make_splits, parallel_view
 
 
 def _toy_corpus(n_books=3, verses_per_book=50):
@@ -47,3 +48,21 @@ def test_loaders_read_r_output_layout(tmp_path):
 
     bbe = load_external(tmp_path)["BBE"]
     assert bbe.loc[0, "version"] == "BBE" and bbe.loc[0, "verse"] == 1
+
+
+def test_load_version_splits(tmp_path):
+    (tmp_path / "all_versions.csv").write_text(
+        "id,b,c,v,split,fold,grp,repeats_test,version,t\n"
+        "1,1,1,1,train,2,1,FALSE,KJV,a\n1,1,1,1,train,2,1,FALSE,ASV,null\n1,1,1,1,train,2,1,FALSE,BBE,c\n"
+        "2,1,1,2,val,3,1,FALSE,KJV,a\n"  # shares wording with verse 1, so it joins that fold
+        "3,1,1,3,train,1,3,TRUE,KJV,x\n"  # repeats a test verse
+        "4,1,1,4,test,,3,FALSE,KJV,x\n"
+        "5,1,1,5,,,5,FALSE,KJV,e\n"
+    )
+    splits = load_version_splits(["KJV", "ASV"], tmp_path)
+    assert list(splits["train"]["version"]) == ["KJV", "ASV"]
+    assert splits["train"]["text"].tolist() == ["a", "null"]
+    assert splits["val"]["fold"].tolist() == [2]
+    assert splits["test"]["id"].tolist() == [4] and splits["test"]["fold"].isna().all()
+    with pytest.raises(ValueError, match="NIV"):
+        load_version_splits(["KJV", "NIV"], tmp_path)

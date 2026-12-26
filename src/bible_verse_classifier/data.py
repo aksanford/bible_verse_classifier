@@ -12,6 +12,10 @@ removed. Rendering the R script with ``keep_case: true`` writes a variant that
 keeps divine terms capitalized mid-sentence to ``data/processed_case/``; pass
 that folder as ``data_dir`` to use it.
 
+* ``all_versions.csv``: all seven versions aligned to the KJV verse ids, columns
+  ``id, b, c, v, split, fold, grp, repeats_test, version, t``. ``split`` is
+  empty for verses left out of the KJV/WEB task.
+
 This module reads them into one tidy layout with one row per (verse, version):
 
     id | book | chapter | text | version
@@ -20,6 +24,7 @@ This module reads them into one tidy layout with one row per (verse, version):
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Sequence
 
 import numpy as np
 import pandas as pd
@@ -43,6 +48,28 @@ def load_splits(data_dir: Path | str = config.PROCESSED_DIR) -> dict[str, pd.Dat
     data_dir = Path(data_dir)
     rename = {"b": "book", "c": "chapter", "v": "verse", "t": "text"}
     return {name: _read(data_dir / f, rename) for name, f in _SPLIT_FILES.items()}
+
+
+def load_version_splits(
+    versions: Sequence[str], data_dir: Path | str = config.PROCESSED_DIR
+) -> dict[str, pd.DataFrame]:
+    """``load_splits`` for any set of versions, from the aligned table of all versions.
+
+    Each verse keeps its KJV/WEB split in every version, so a test verse is a
+    test verse everywhere. Frames also have the cross-validation ``fold``
+    (missing for test verses). Left out are verses without a split, and
+    train/validation verses whose wording also occurs in the test set in some
+    version (``repeats_test``). Verses that share wording (``grp``) share a fold.
+    """
+    df = _read(Path(data_dir) / "all_versions.csv", {"b": "book", "c": "chapter", "v": "verse", "t": "text"})
+    unknown = set(versions) - set(df["version"])
+    if unknown:
+        raise ValueError(f"No text for {sorted(unknown)} in all_versions.csv; it has {sorted(set(df['version']))}")
+    df = df[df["version"].isin(versions)]
+    df = df[df["repeats_test"].astype(str).str.upper() != "TRUE"]
+    df = df.assign(fold=pd.to_numeric(df["fold"], errors="coerce").astype("Int64"))
+    df["fold"] = df.groupby("grp")["fold"].transform("first").where(df["split"] != "test")
+    return {name: df[df["split"] == name].drop(columns=["split", "grp", "repeats_test"]).reset_index(drop=True) for name in SPLITS}
 
 
 def load_external(data_dir: Path | str = config.PROCESSED_DIR) -> dict[str, pd.DataFrame]:

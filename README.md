@@ -5,7 +5,7 @@
 Can a small neural network tell which English translation a Bible verse comes from?
 This project trains networks from scratch to classify verses as **King James Version (KJV, 1769)** or **World English Bible (WEB, 2020)**, then digs into *what* they learned.
 
-**[Try it in your browser →](https://aksanford.github.io/bible_verse_classifier/)** Look up any verse or type your own text. The model runs entirely on the page.
+**[Try it in your browser →](https://aksanford.github.io/bible_verse_classifier/)** Look up any verse, take a guided tour of how the model decides, or play against it. The site runs a [seven-version model](docs/seven_versions.md) (work in progress) entirely on the page; the results below are for the KJV/WEB model.
 
 > **KJV:** For God so loved the world, that he gave his only begotten Son, that whosoever believeth in him should not perish, but have everlasting life.
 >
@@ -130,13 +130,17 @@ Not reliably. Keeping capitals gained 0.45 points with the original cleaning, mo
 │   ├── train_final_cnn.py  # final model: tuned CNN on all non-test data, one test look
 │   ├── tune_versions_cnn.py, train_versions_cnn.py, versions_linear.py  # seven-version models
 │   ├── passage_cv.py, passage_report.py, passage_figure.py  # phase 6: several verses as input
-│   └── export_app_model.py # export a model + verse table for the app
+│   ├── export_app_model.py # export a model + verse table for the app
+│   └── build_explore_data.py # giveaway words and shared wording for the Explore tab (run by the export)
 ├── app/               # Shiny app (Shinylive: runs in the browser, deployed to GitHub Pages)
 │   ├── app.py, style.css
+│   ├── explore.py     # numbers behind the guided tour ("Explore" tab)
+│   ├── game.py        # rules of the guessing game ("Beat the model" tab)
+│   ├── versions.json, versions.py  # name, year, color and style clue of each version the app can show
 │   ├── models.py      # NumPy runtime for linear n-gram models and Keras CNN/pooling networks
 │   ├── textclean.py   # the R cleaning rules, for text typed into the app
 │   ├── model/         # the exported model (model.json, weights, vocabulary)
-│   └── data/          # KJV/WEB verse text with held-out and final-model predictions
+│   └── data/          # verse text with held-out and final-model predictions, numbers for the Explore tab
 ├── notebooks/
 │   ├── 01_train_and_tune.ipynb      # tuning, seed/split stability, validation results, CV baselines
 │   ├── 02_model_diagnostics.ipynb   # what the model learned, calibration, unseen versions
@@ -184,10 +188,29 @@ pip install -e ".[analysis,dev]"
    python scripts/export_app_model.py --name "Tuned CNN" --status final --unseal-test \
        --metric "test accuracy" 0.9381 --metric "5-fold cross-validated accuracy" 0.9338 \
        keras models/final_cnn/final_cnn.keras --oof docs/results/cv/oof/cnn_28_*.csv.gz
-   shiny run app/app.py                 # preview locally (pip install shiny)
+   shiny run app/app.py                 # preview locally (pip install -e ".[app]")
    ```
    `export_app_model.py nbsvm` exports a linear n-gram model instead.
    The export checks that the app's NumPy runtime matches the original model on every verse and that the Python cleaning matches R's. Test verses are listed without predictions until `--unseal-test` is passed. The `app` workflow publishes the app to GitHub Pages with [Shinylive](https://shiny.posit.co/py/docs/shinylive.html) on pushes to `main` that touch `app/`.
+
+### Using the app with more versions
+
+The app is a general Bible version classifier. It takes its versions from the exported model, so a model of three or more versions needs no change to the app code: the title text, verse pages, probability bars, word shading, examples, Results page (confusion matrix from the held-out predictions), guided Explore tab and About page all follow the model's `classes`. The app bundled here runs a seven-version candidate: a tuned CNN with a phrase table, cross-validated but not yet scored on the test set.
+
+1. **Check the version list.** `app/versions.json` already has all seven versions from the dataset. Any other version needs an entry there (name, year, color, style clue, sample verse), a raw file in `data/raw/`, and rows in `all_versions.csv`.
+2. **Train.** `load_version_splits(["KJV", "WEB", "ASV"])` in `data.py` returns the same train/val/test verses for any set of versions, leaving out the `repeats_test` verses. Save an end-to-end Keras model as `train_final_cnn.py` does (string input, softmax output), with a `metrics.json` next to it that lists the versions in output order: `{"classes": ["KJV", "WEB", "ASV"]}`. For held-out predictions, give `--oof` files with `id`, `version`, `fold` and one `p_<version>` column per version (`cv.oof_frame` writes only `p_KJV` so far). The network can use Embedding, Conv1D, pooling, Concatenate, Dense and Dropout layers. It can also come with a phrase table (`phrases.txt` and `phrase_weights.npz`), whose weights are added to its logits.
+3. **Export and look at it locally**, without touching the bundled app:
+   ```bash
+   python scripts/export_app_model.py --out-dir outputs/preview --name "New CNN" \
+       keras models/new_cnn/model.keras --oof outputs/new_cnn/oof_*.csv.gz
+   APP_BUNDLE=outputs/preview shiny run app/app.py    # PowerShell: $env:APP_BUNDLE="outputs/preview"; shiny run app/app.py
+   ```
+   `--half-precision` after `keras ...` halves the size of the weights, which helps with large vocabularies. Until `--status final` is passed, the app says that its model is a stand-in (or, with `--status candidate`, tuned but not final), and test verses stay unscored without `--unseal-test`. To see the layout before a model exists, `nbsvm --versions KJV WEB ASV BBE` in place of the `keras ...` part fits a quick linear stand-in.
+4. **Publish** by exporting without `--out-dir`, with `--status final`, and merging to `main`.
+
+The *Beat the model* tab is a five-round guessing game: visitors name the version of a verse, and see what the model answered from the same words and why. The model plays with its held-out predictions, narrowed down to the versions on offer. Sealed test verses never come up, and neither do openings that read the same in two of those versions. The levels are listed at the top of `app/game.py`; one is offered when the model knows all of its versions, next to a level with every version.
+
+Some verses read exactly the same in two versions once cleaned, which caps the accuracy any model can reach. KJV and Webster (WBT) share 38 % of their verses and KJV and ASV 13 %; every other pair is under 10 %. The app marks these verses and does not count them as misses.
 
 Run the tests with `pytest`.
 

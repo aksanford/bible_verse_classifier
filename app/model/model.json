@@ -3,11 +3,16 @@
   "seq_length": 100,
   "classes": [
     "KJV",
+    "WBT",
+    "ASV",
+    "DBY",
+    "YLT",
+    "BBE",
     "WEB"
   ],
   "layers": [
     {
-      "name": "input_layer",
+      "name": "input_layer_1",
       "class_name": "InputLayer",
       "config": {},
       "inbound": []
@@ -17,11 +22,19 @@
       "class_name": "Embedding",
       "config": {},
       "inbound": [
-        "input_layer"
+        "input_layer_1"
       ]
     },
     {
-      "name": "conv1d",
+      "name": "spatial_dropout",
+      "class_name": "SpatialDropout1D",
+      "config": {},
+      "inbound": [
+        "embedding"
+      ]
+    },
+    {
+      "name": "conv_1",
       "class_name": "Conv1D",
       "config": {
         "activation": "relu",
@@ -29,11 +42,11 @@
         "use_bias": true
       },
       "inbound": [
-        "embedding"
+        "spatial_dropout"
       ]
     },
     {
-      "name": "conv1d_1",
+      "name": "conv_2",
       "class_name": "Conv1D",
       "config": {
         "activation": "relu",
@@ -41,23 +54,63 @@
         "use_bias": true
       },
       "inbound": [
-        "embedding"
+        "spatial_dropout"
       ]
     },
     {
-      "name": "global_max_pooling1d",
-      "class_name": "GlobalMaxPooling1D",
-      "config": {},
+      "name": "conv_3",
+      "class_name": "Conv1D",
+      "config": {
+        "activation": "relu",
+        "padding": "same",
+        "use_bias": true
+      },
       "inbound": [
-        "conv1d"
+        "spatial_dropout"
       ]
     },
     {
-      "name": "global_max_pooling1d_1",
+      "name": "conv_5",
+      "class_name": "Conv1D",
+      "config": {
+        "activation": "relu",
+        "padding": "same",
+        "use_bias": true
+      },
+      "inbound": [
+        "spatial_dropout"
+      ]
+    },
+    {
+      "name": "max_1",
       "class_name": "GlobalMaxPooling1D",
       "config": {},
       "inbound": [
-        "conv1d_1"
+        "conv_1"
+      ]
+    },
+    {
+      "name": "max_2",
+      "class_name": "GlobalMaxPooling1D",
+      "config": {},
+      "inbound": [
+        "conv_2"
+      ]
+    },
+    {
+      "name": "max_3",
+      "class_name": "GlobalMaxPooling1D",
+      "config": {},
+      "inbound": [
+        "conv_3"
+      ]
+    },
+    {
+      "name": "max_5",
+      "class_name": "GlobalMaxPooling1D",
+      "config": {},
+      "inbound": [
+        "conv_5"
       ]
     },
     {
@@ -67,8 +120,10 @@
         "axis": -1
       },
       "inbound": [
-        "global_max_pooling1d",
-        "global_max_pooling1d_1"
+        "max_1",
+        "max_2",
+        "max_3",
+        "max_5"
       ]
     },
     {
@@ -83,18 +138,29 @@
       ]
     },
     {
+      "name": "skip",
+      "class_name": "Concatenate",
+      "config": {
+        "axis": -1
+      },
+      "inbound": [
+        "dense",
+        "pool"
+      ]
+    },
+    {
       "name": "dropout",
       "class_name": "Dropout",
       "config": {},
       "inbound": [
-        "dense"
+        "skip"
       ]
     },
     {
       "name": "output",
       "class_name": "Dense",
       "config": {
-        "activation": "softmax",
+        "activation": "linear",
         "use_bias": true
       },
       "inbound": [
@@ -102,23 +168,24 @@
       ]
     }
   ],
+  "phrases": "phrases.txt",
   "weights": "weights.npz",
   "vocab": "vocab.txt",
   "display": {
-    "name": "Tuned CNN",
-    "summary": "A small convolutional neural network trained from scratch. Each word becomes a learned 128-number vector; 256 filters slide over every 3- and 5-word window of the verse, the strongest match of each filter is kept, and a small dense layer turns those 512 signals into a KJV-or-WEB probability. It reads at most 100 words.",
-    "status": "final",
+    "name": "CNN + phrases",
+    "summary": "A convolutional neural network trained from scratch on all seven versions, with a phrase table beside it. In the network, each word becomes a learned vector and filters slide over short runs of words. The table gives every known word and short phrase one direct weight per version. Both add up to one score per version, trained together. Wording that occurs in more than one version was left out of training.",
+    "status": "candidate",
     "trained_on": "training + validation verses"
   },
   "metrics": [
     {
-      "label": "test accuracy",
-      "value": 0.9381
+      "label": "cross-validated accuracy on verses with unique wording",
+      "value": 0.7803579664838826
     },
     {
-      "label": "5-fold cross-validated accuracy",
-      "value": 0.9338
+      "label": "on all verses",
+      "value": 0.6839963775083501
     }
   ],
-  "test_sealed": false
+  "test_sealed": true
 }
