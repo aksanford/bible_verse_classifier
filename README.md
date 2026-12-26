@@ -5,7 +5,7 @@
 Can a small neural network tell which English translation a Bible verse comes from?
 This project trains networks from scratch to classify verses as **King James Version (KJV, 1769)** or **World English Bible (WEB, 2020)**, then digs into *what* they learned.
 
-**[Try it in your browser →](https://aksanford.github.io/bible_verse_classifier/)** Look up any verse or type your own text. The model runs entirely on the page.
+**[Try it in your browser →](https://aksanford.github.io/bible_verse_classifier/)** Look up any verse, take a guided tour of how the model decides, or play against it. The site runs a [seven-version model](docs/seven_versions.md) (work in progress) entirely on the page; the results below are for the KJV/WEB model.
 
 > **KJV:** For God so loved the world, that he gave his only begotten Son, that whosoever believeth in him should not perish, but have everlasting life.
 >
@@ -118,7 +118,9 @@ Not reliably. Keeping capitals gained 0.45 points with the original cleaning, mo
 │   ├── architectures.py # phase 3 variants: avg+max pooling, CNN, BiGRU, extra regularization
 │   ├── pretrained.py  # pretrained word vectors (GloVe, fastText, Bible word2vec)
 │   ├── embedding_cv.py # phase 2 runner: learned vs pretrained embeddings
-│   └── hf.py          # phase 4: fine-tuning transformers on one fold, resumable
+│   ├── hf.py          # phase 4: fine-tuning transformers on one fold, resumable
+│   ├── versions_cv.py # seven-version CNN: data without shared wording, network, scoring
+│   └── passages.py    # phase 6: several verses at once, chapter folds, combining predictions
 ├── scripts/
 │   ├── train.py           # train the paper's original network and report test metrics
 │   ├── case_experiment.py # capitalization / punctuation experiment (10 seeds)
@@ -126,6 +128,8 @@ Not reliably. Keeping capitals gained 0.45 points with the original cleaning, mo
 │   ├── tune_nbsvm.py, tune_cnn.py  # phase 5 tuning
 │   ├── ensemble_cv.py     # phase 5: combine models from their out-of-fold predictions
 │   ├── train_final_cnn.py  # final model: tuned CNN on all non-test data, one test look
+│   ├── tune_versions_cnn.py, train_versions_cnn.py, versions_linear.py  # seven-version models
+│   ├── passage_cv.py, passage_report.py, passage_figure.py  # phase 6: several verses as input
 │   ├── export_app_model.py # export a model + verse table for the app
 │   └── build_explore_data.py # giveaway words and shared wording for the Explore tab (run by the export)
 ├── app/               # Shiny app (Shinylive: runs in the browser, deployed to GitHub Pages)
@@ -143,6 +147,8 @@ Not reliably. Keeping capitals gained 0.45 points with the original cleaning, mo
 │   └── colab/                       # Colab notebooks for the embedding and transformer phases
 ├── tests/             # unit tests for data loading, folds, baselines and the app runtime
 ├── docs/experiment_results.md  # full results: cleaning, capitalization, cross-validation
+├── docs/seven_versions.md      # work in progress: telling seven versions apart
+├── docs/passages.md           # phase 6: accuracy against the number of verses given
 ├── docs/experiment_plan.md     # design of the cross-validation experiment
 ├── docs/figures/      # figures used in this README
 ├── docs/results/      # per-run results (capitalization experiments, cv/ for cross-validation)
@@ -159,13 +165,14 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[analysis,dev]"
 ```
 
-1. **Get the data.** Download `t_kjv.csv`, `t_web.csv`, `t_bbe.csv`, `t_wbt.csv`, `t_asv.csv` and `t_ylt.csv` from the [Kaggle dataset](https://www.kaggle.com/datasets/oswinrh/bible) into `data/raw/`. Also copy `t_dby.csv` and `t_ylt.csv` from the archive's `bible_databases-master/` folder into `data/raw/bible_databases-master/` (the top-level copies of these two have verses damaged by spreadsheet software).
+1. **Get the data.** Download `t_kjv.csv`, `t_web.csv`, `t_bbe.csv`, `t_wbt.csv`, `t_asv.csv` and `t_ylt.csv` from the [Kaggle dataset](https://www.kaggle.com/datasets/oswinrh/bible) into `data/raw/`. Also copy `t_dby.csv` and `t_ylt.csv` from the archive's `bible_databases-master/` folder into `data/raw/bible_databases-master/` (the top-level copies of these two have verses damaged by spreadsheet software). Then put `BSB.csv`, `Geneva1599.csv` and `Rotherham.csv` from the [scrollmapper collection](https://github.com/scrollmapper/bible_databases/tree/59b18c5af5845728c275d5b7178ad0d024172b1f/formats/csv) into `data/raw/scrollmapper/`.
 2. **Clean and split (R).** You need R with the `tidyverse` (dplyr ≥ 1.1), `rsample` and `here` packages, plus Quarto.
    ```bash
    quarto render r/bible_clean.qmd
    ```
    This writes `d_bibles.csv`, `d_trn.csv`, `d_val.csv`, `d_test.csv`, `folds.csv`, `bbe_cln.csv` and `wbt_cln.csv` to `data/processed/`, plus `asv_cln.csv` and `ylt_cln.csv` (extra unlabelled text for training word vectors). The split uses a fixed seed (7392) and the folds another (2412). The revised cleaning changes the split, so to reproduce the paper's exact data use the script at commit `c2f7af8`.
    It also writes all seven versions (KJV, WEB, ASV, BBE, DBY, WBT, YLT) aligned to the KJV verse ids, for future work: `all_versions.csv` (one row per verse and version) and `all_versions_wide.csv` (one row per verse, one column per version). Both carry the existing `split` and `fold` of each verse, so a verse in the test set stays a test verse in every version. `grp` links verses that share their exact wording in any version, and `repeats_test` marks the ones outside the test set that are linked to a test verse; leave those out when training on more than KJV and WEB. Where a version divides or orders verses differently, its text is moved to the KJV verse with the same content, following the list in `r/verse_alignment.csv`. Text is empty where a version has no matching verse. The Darby (DBY) source file contains a different, modern translation for the whole book of Judges, so DBY has no Judges.
+   `ten_versions.csv` and `ten_versions_wide.csv` have the same layout and add the Berean Standard Bible (BSB), the Geneva Bible of 1599 (GNV, in its original spelling) and Rotherham's Emphasised Bible (RHM). Splits and folds are the same. `grp` and `repeats_test` are worked out again over all ten, so use the ones from the table you train on.
    To also write the case-preserving variant to `data/processed_case/`, run `quarto render r/bible_clean.qmd -P keep_case:true`.
 3. **Compare models by cross-validation (Python).**
    ```bash
@@ -211,11 +218,11 @@ Training runs comfortably on a CPU: the final 10-epoch fit takes about 2 minutes
 
 ## Limitations and next steps
 
-- KJV vs. WEB is a deliberately simple two-way choice. All seven versions in the dataset are now cleaned and aligned, ready for a classifier that covers more of them.
-- Short verses, and verses that differ by only a word or two, stay hard: there is little for any model to go on.
+- KJV vs. WEB is a deliberately simple two-way choice. All seven versions in the dataset, and three more, are now cleaned and aligned, ready for a classifier that covers more of them.
+- Short verses, and verses that differ by only a word or two, stay hard: there is little for any model to go on. Several verses together are much easier: in cross-validation the KJV/WEB network goes from 93.1 % with one verse to 99.2 % with three ([details](docs/passages.md)).
 - The test set has now been used, so further models can only be compared by cross-validation.
 - The figures above describe the original network, not the final CNN.
 
 ## License
 
-Code is released under the [MIT License](LICENSE). The data is not redistributed here; download it from Kaggle. The WEB, BBE and Webster's texts are in the public domain, as is the KJV outside the UK (where it is under Crown copyright).
+Code is released under the [MIT License](LICENSE). The data is not redistributed here; download it from the sources above. The WEB, BBE, Webster's, Berean Standard, Geneva and Rotherham texts are in the public domain, as is the KJV outside the UK (where it is under Crown copyright).
