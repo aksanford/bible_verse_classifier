@@ -222,3 +222,16 @@ def test_bundled_verse_table_matches_bundled_model():
     sample = verses[verses["split"] == "test"].sample(300, random_state=0)
     p = load_model(ROOT / "app" / "model").probs([clean(t) for t in sample["display"]])
     assert np.abs(p - sample[[f"p_{c}" for c in spec["classes"]]].to_numpy()).max() < 1e-4
+
+
+def test_asv_footnotes_are_not_shown_as_verses():
+    """The ASV source file holds some printed footnotes as if they were verse text."""
+    verses = pd.read_csv(ROOT / "app" / "data" / "verses.csv.gz", keep_default_na=False)
+    asv = verses[verses["version"] == "ASV"].set_index("id")["display"]
+    whole = [40017021, 40018011, 40023014, 41007016, 41009044, 41009046, 41011026, 41015028, 42023017, 43005004, 44028029]
+    assert not asv.index.isin(whole).any()
+    if len(asv):
+        assert "waiting for the moving" not in asv[43005003]
+        assert "judged him" not in asv[44024006] and "his accusers" not in asv[44024008]
+        same = verses[verses["id"].isin(whole)]["same_as"].str.split()
+        assert not same.map(lambda s: "ASV" in s).any()
